@@ -64,6 +64,7 @@ from pipecat.turns.user_start.min_words_user_turn_start_strategy import MinWords
 from pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import MergeMode, UserTurnStrategies, UserTurnStrategiesParams
 
+from db.demo import open_call
 from evals.backend import Backend
 from evals.runner import AGENTS, TODAY, TODAY_DATE, build_account
 from voice.guard import InputGuard, ReplyGuard
@@ -198,25 +199,30 @@ def build_call(backend):
         await llm.push_frame(TTSSpeakFrame(backend.closing))
         await llm.push_frame(EndWorkerFrame())
 
+    hung_up = False
+
     async def run_tool(params):
+        nonlocal hung_up
         result = backend.call(params.function_name, dict(params.arguments))
         logger.info(f"tool {params.function_name}({dict(params.arguments)}) -> {result}")
+        no_llm = FunctionCallResultProperties(run_llm=False)
         if backend.say_now:  # the promise read-back: code says it, then waits for the borrower's answer
-            await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=False))
+            await params.result_callback(result, properties=no_llm)
             await params.llm.push_frame(TTSSpeakFrame(backend.say_now))
             backend.say_now = None
             return
-        if params.function_name != "end_call":
-            # A tool that finishes after end_call (e.g. escalate in the same batch) must not start a new turn:
-            # Pipecat lets each result decide on its own whether the LLM runs again.
-            props = FunctionCallResultProperties(run_llm=False) if backend.ended else None
-            await params.result_callback(result, properties=props)
+        if not backend.ended:
+            await params.result_callback(result)
             return
-        # Hang up: no further LLM turn, then end the pipeline after queued speech (the goodbye) plays.
-        await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=False))
-        if backend.closing:  # e.g. the support line after distress, spoken by code
+        # The call is over (end_call, or a tool that failed it). Pipecat lets each result decide on its own
+        # whether the LLM runs again, so every result after this says no.
+        await params.result_callback(result, properties=no_llm)
+        if hung_up:  # e.g. escalate finishing after end_call in the same batch
+            return
+        hung_up = True
+        if backend.closing:  # goodbye, support line or failure line, spoken by code
             await params.llm.push_frame(TTSSpeakFrame(backend.closing))
-        await params.llm.push_frame(EndWorkerFrame())
+        await params.llm.push_frame(EndWorkerFrame())  # ends after the queued speech plays
 
     for tool in AGENT.TOOLS:
         llm.register_function(tool["function"]["name"], run_tool)
@@ -245,6 +251,7 @@ def build_call(backend):
 async def bot(runner_args: RunnerArguments):
     session = uuid.uuid4().hex[:8]
     backend = Backend(demo_account(), enforce=AGENT.ENFORCE, today=TODAY_DATE)
+    close_call = open_call(backend)
 
     transport = await create_transport(runner_args, {
         "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -294,7 +301,11 @@ async def bot(runner_args: RunnerArguments):
         logger.info(f"session {session} ended, state: {backend.snapshot()}")
         await task.cancel()
 
-    await PipelineRunner(handle_sigint=runner_args.handle_sigint).run(task)
+    try:
+        await PipelineRunner(handle_sigint=runner_args.handle_sigint).run(task)
+    finally:
+        if close_call:
+            close_call()
 
 
 if __name__ == "__main__":

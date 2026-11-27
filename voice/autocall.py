@@ -33,6 +33,7 @@ from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.worker import PipelineParams, PipelineTask
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from db.demo import open_call
 from evals.backend import Backend
 from evals.runner import TODAY_DATE
 from voice.bot import AGENT, build_call, demo_account
@@ -207,6 +208,7 @@ async def run(name):
         return result
 
     backend.call = logged_call
+    close_call = open_call(backend)
     p, _ = build_call(backend)
     pipeline = Pipeline([p["stt"], Recorder(call, "heard"), *p["input_guard"], p["user"], p["llm"],
                          *p["reply_guard"], Recorder(call, "spoken"), p["tts"], p["assistant"]])
@@ -232,6 +234,8 @@ async def run(name):
         call.flush()
         driver.cancel()
         await asyncio.gather(feeder, driver, return_exceptions=True)
+        if close_call:
+            close_call()
 
     result = {"script": name, "agent": AGENT.VERSION, "events": call.events, "state": backend.snapshot()}
     OUT.mkdir(parents=True, exist_ok=True)

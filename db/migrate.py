@@ -32,6 +32,7 @@ def migrate(conn):
             conn.execute(path.read_text())
             conn.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (path.name,))
         applied.append(path.name)
+    conn.commit()  # don't leave the read of schema_migrations as an open transaction
     return applied
 
 

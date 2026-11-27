@@ -86,6 +86,7 @@ Goal: Postgres schema for accounts, consents, interactions, promises, cases. No 
 Questions: Idempotency key design? How do we publish events without dual-write bugs? What needs a transaction?
 Prior art: Stripe idempotency keys, transactional outbox (Debezium).
 Measured: duplicate rate under retry and crash tests (target 0).
+Status: done. Calls write attempts and promises to Postgres; the outbox worker sends one link per promise. Duplicates in tests: 0 promises, 0 extra links; a crash between send and mark sends a second SMS with the same link. Open: one pending promise per case (P7). Results: docs/results/p6-data-layer.md.
 
 ### P7. Durable workflows
 

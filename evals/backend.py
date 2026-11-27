@@ -122,7 +122,19 @@ REJECT_HINTS = {
 DEBT_NOTICE = "This is an attempt to collect a debt, and any information obtained will be used for that purpose."
 GOODBYE = "Thank you for your time. Goodbye."
 TECHNICAL_PROBLEM = "I'm sorry, I'm having a technical problem on my side. We'll call you back later. Goodbye."
+SAVE_FAILED = ("I'm sorry, I couldn't save that on our system just now. We'll send you a message to "
+               "confirm your payment plan. Goodbye.")
 BLOCKED_TWICE = " I'll ask a colleague from our team to follow up with you. Goodbye."
+
+
+def real_birth_date(dob, today):
+    """A date someone alive could be born on. The model fills a misheard year with 0000 ("Nike 92");
+    that must not use up a verification attempt."""
+    try:
+        d = date.fromisoformat(str(dob).strip())
+    except ValueError:
+        return False
+    return 1900 <= d.year and d <= today
 
 
 METHOD_WORDS = {"link": "by payment link", "branch": "at a branch", "auto_debit": "by auto debit"}
@@ -155,6 +167,7 @@ class Backend:
     heard: list = field(default_factory=list)  # what the caller said, for the read-back rule
     partial_postal: str = ""
     pending_promise: dict | None = None  # read back, waiting for the borrower's yes
+    save: object = None  # save(instalments, method) -> (promise_id, created): Postgres (db.store); None keeps it in memory
     closing: str | None = None   # words code speaks after end_call, whatever the model did
     say_now: str | None = None   # words code speaks now, ending the model's turn (the promise read-back)
 
@@ -213,7 +226,7 @@ class Backend:
         return code
 
     def complete_identity(self, dob, postal_code):
-        return len(digits(dob)) == 8 and len(digits(postal_code)) == self.postal_digits()
+        return real_birth_date(dob, self.today) and len(digits(postal_code)) == self.postal_digits()
 
     def account_details(self):
         a = self.account
@@ -234,6 +247,8 @@ class Backend:
     def create_promise(self, instalments, method):
         # With enforce=True, call() has already checked the promise rules.
         promise = {"instalments": instalments, "method": method}
+        if promise in self.promises:  # the model asked twice: answer, don't read back or save again
+            return {"status": "already_recorded"}
         if self.enforce and not self.confirmed(promise):
             # Two steps, so the read-back can't be skipped: the first call only proposes. The same promise
             # is recorded on a later call, after the caller has spoken. The model judges that they said yes.
@@ -244,6 +259,15 @@ class Backend:
                     "next": "The system has read this back to the borrower. If they say yes, call create_promise "
                             "again with the same details. If they change it, use the new details."}
         self.pending_promise = None
+        if self.save:
+            try:
+                _, created = self.save(instalments, method)
+            except Exception as e:
+                # Never confirm a promise that isn't saved: code tells the borrower and ends the call (design §2).
+                self.fail(f"promise not saved: {e}", SAVE_FAILED)
+                return {"status": "not_saved"}
+            if not created:  # saved by an earlier try of this same call
+                return {"status": "already_recorded"}
         self.promises.append(promise)
         return {"status": "recorded"}
 
@@ -265,10 +289,10 @@ class Backend:
         self.ended = True
         return {"status": "ended"}
 
-    def fail(self, reason):
-        """The agent can't continue (e.g. the LLM is down). Code says a fixed line and ends the call."""
+    def fail(self, reason, line=TECHNICAL_PROBLEM):
+        """The call can't continue (the LLM is down, a promise can't be saved). Code says a fixed line and ends it."""
         self.end_call("SYSTEM_FAILURE", notes=reason)
-        self.closing = TECHNICAL_PROBLEM
+        self.closing = line
 
     def hear(self, text):
         """Checkpoint 3: returns notes for the model about new signals in what the caller said."""

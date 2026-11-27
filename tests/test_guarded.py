@@ -179,3 +179,42 @@ def test_ptp_outcome_needs_a_recorded_promise():
     b = Backend(dict(ACCOUNT), enforce=True)
     b.call("verify_identity", GOOD_ID)
     assert b.call("end_call", {"outcome": "PTP"})["rules"] == ["ptp_not_recorded"] and not b.ended
+
+
+def test_asking_twice_for_a_saved_promise_saves_it_once():
+    b = Backend(dict(ACCOUNT), enforce=True)
+    b.call("verify_identity", GOOD_ID)
+    b.call("create_promise", PROMISE)
+    b.say_now = None  # the runner or the voice bot speaks it and clears it
+    b.hear("Yes.")
+    b.call("create_promise", PROMISE)
+    b.hear("Yes.")
+    assert b.call("create_promise", PROMISE) == {"status": "already_recorded"}
+    assert len(b.promises) == 1 and b.say_now is None
+
+
+def test_a_promise_that_cannot_be_saved_is_not_confirmed():
+    def database_down(instalments, method):
+        raise ConnectionError("Postgres down")
+
+    b = Backend(dict(ACCOUNT), enforce=True, save=database_down)
+    b.call("verify_identity", GOOD_ID)
+    b.call("create_promise", PROMISE)
+    b.hear("Yes.")
+    assert b.call("create_promise", PROMISE) == {"status": "not_saved"}
+    assert b.promises == [] and b.outcome == "SYSTEM_FAILURE" and "send you a message" in b.closing
+
+
+def test_a_promise_saved_by_an_earlier_try_is_not_counted_twice():
+    b = Backend(dict(ACCOUNT), enforce=True, save=lambda instalments, method: (41, False))
+    b.call("verify_identity", GOOD_ID)
+    b.call("create_promise", PROMISE)
+    b.hear("Yes.")
+    assert b.call("create_promise", PROMISE) == {"status": "already_recorded"}
+
+
+def test_a_made_up_year_does_not_use_an_attempt():
+    b = Backend(dict(ACCOUNT), enforce=True)
+    assert "error" in b.call("verify_identity", {**GOOD_ID, "dob": "0000-05-05"})
+    assert "error" in b.call("verify_identity", {**GOOD_ID, "dob": "1992-13-05"})
+    assert b.verify_attempts == 0
