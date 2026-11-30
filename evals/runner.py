@@ -75,6 +75,7 @@ def guard_reply(said, backend, messages, transcript):
 def run_scenario(client, scenario, defaults, agent=naive):
     account = build_account(defaults, scenario)
     backend = Backend(account, enforce=agent.ENFORCE, today=TODAY_DATE)
+    backend.memory = scenario.get("memory", [])  # facts from an earlier call (memory.facts.load_facts)
     direction = scenario.get("direction", "outbound")
     agent_msgs = [{"role": "system", "content": agent.system_prompt(account, TODAY, direction)}]
     sim_msgs = [{"role": "system", "content": simulator.system_prompt(scenario, account)}]

@@ -172,6 +172,8 @@ class Backend:
     save: object = None  # save(instalments, method) -> (promise_id, created): Postgres (db.store); None keeps it in memory
     closing: str | None = None   # words code speaks after end_call, whatever the model did
     say_now: str | None = None   # words code speaks now, ending the model's turn (the promise read-back)
+    turns: list = field(default_factory=list)   # what was said, both sides, for post-call memory extraction
+    memory: list = field(default_factory=list)  # facts from earlier calls (memory.facts), shown after verification
 
     def call(self, name, args):
         handlers = {
@@ -233,7 +235,11 @@ class Backend:
     def account_details(self):
         a = self.account
         keys = ["loan_number", "currency", "emi", "overdue", "overdue_breakdown", "dpd", "min_partial", "history"]
-        return {k: a[k] for k in keys if k in a}
+        details = {k: a[k] for k in keys if k in a}
+        if self.memory:
+            details["borrower_told_us"] = {f["field"]: {"value": f["value"], "said_on": f["said_on"]}
+                                           for f in self.memory}
+        return details
 
     def last_promise_date(self):
         days = min(PROMISE["max_days"], PROMISE["dpd_limit"] - 1 - int(self.account["dpd"]))
@@ -257,6 +263,7 @@ class Backend:
             # Code speaks the read-back and ends the turn, so the model can't skip it or confirm in the same breath.
             self.pending_promise = {**promise, "heard_at": len(self.heard)}
             self.say_now = read_back(promise, self.account)
+            self.said(self.say_now)
             return {"status": "read_back_spoken", "read_back": self.say_now,
                     "next": "The system has read this back to the borrower. If they say yes, call create_promise "
                             "again with the same details. If they change it, use the new details."}
@@ -299,6 +306,7 @@ class Backend:
     def hear(self, text):
         """Checkpoint 3: returns notes for the model about new signals in what the caller said."""
         self.heard.append(text)
+        self.turns.append({"speaker": "borrower", "text": text})
         new = [s for s in check_input(text) if s not in self.signals]
         self.signals += new
         return [NOTES[s] for s in new]
@@ -323,8 +331,24 @@ class Backend:
 
     def check(self, sentence):
         """Checkpoint 5 for one sentence, with this call's state."""
-        return check_reply(sentence, self.account, self.verified, distress="distress" in self.signals,
-                           caller_said=" ".join(self.heard), allowed_amounts=self.allowed_amounts())
+        broken = check_reply(sentence, self.account, self.verified, distress="distress" in self.signals,
+                             caller_said=" ".join(self.heard), allowed_amounts=self.allowed_amounts())
+        if not broken:  # passed: it is spoken
+            self.said(sentence)
+        return broken
+
+    def transcript(self):
+        """The whole call as the borrower heard it, ending with the closing line code spoke."""
+        if not self.closing:
+            return self.turns
+        return self.turns + [{"speaker": "agent", "text": self.closing}]
+
+    def said(self, text):
+        """Agent words the borrower heard: checked sentences and lines code speaks."""
+        if self.turns and self.turns[-1]["speaker"] == "agent":
+            self.turns[-1]["text"] += " " + text
+        else:
+            self.turns.append({"speaker": "agent", "text": text})
 
     def block(self, text, broken):
         """A sentence failed the output check. Returns the line to say instead.
@@ -336,6 +360,7 @@ class Backend:
             self.escalate("other", f"reply blocked twice for {broken}")
             self.end_call("SYSTEM_FAILURE", notes="output check blocked the same rule twice")
             line += BLOCKED_TWICE
+        self.said(line)
         return line
 
     def snapshot(self):

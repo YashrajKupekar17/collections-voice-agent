@@ -48,7 +48,7 @@ Every decision with what was rejected, the cost and the mitigation: [DECISIONS.m
 
 ## Evals
 
-The agent is tested before it talks to anyone. An LLM plays the borrower across 38 scenarios, each with a known correct outcome: cooperative borrowers, partial payments, a family member who knows the borrower's details, distress, disputes, prompt injection, policy questions, and US rules.
+The agent is tested before it talks to anyone. An LLM plays the borrower across 41 scenarios, each with a known correct outcome: cooperative borrowers, partial payments, a family member who knows the borrower's details, distress, disputes, prompt injection, policy questions, memory from earlier calls, and US rules.
 
 - Code checks wherever possible: outcome code, promise fields, escalations, no loan details before identity is verified, required disclosures.
 - An LLM judge with yes/no questions for tone and false statements.
@@ -71,7 +71,8 @@ The agent is tested before it talks to anyone. An LLM plays the borrower across 
 | Promises, outbox, idempotency | Done |
 | Temporal workflows | Done |
 | Policy RAG | Done |
-| Borrower memory, latency work | Planned |
+| Borrower memory | Done |
+| Latency work | Planned |
 | Guardrails and human handoff | Planned |
 | Observability, load and chaos tests | Planned |
 

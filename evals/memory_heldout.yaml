@@ -1,0 +1,73 @@
+# Held-out memory cases, written after the extractor prompt was fixed. Same format as memory_cases.yaml.
+
+cases:
+  - id: payday-25
+    turns: ["B: Pay day is the 25th for me."]
+    expect: {salary_day: 25}
+
+  - id: salary-credit-hinglish
+    turns: ["B: Salary credit 1st ko hota hai."]
+    expect: {salary_day: 1}
+
+  - id: last-working-day
+    turns: ["B: We get paid on the last working day of the month."]
+    expect: {}
+
+  - id: correction-sorry
+    turns: ["B: It's the 7th... no sorry, the 9th."]
+    expect: {salary_day: 9}
+
+  - id: mornings-driving
+    turns: ["B: Mornings are bad, I drive a cab."]
+    expect: {avoid_time: "08:00-12:00"}
+
+  - id: ring-after-five
+    turns: ["B: Ring me after 5 please, not during work hours."]
+    expect: {avoid_time: "08:00-17:00"}
+
+  - id: brother-answers
+    verified: false
+    turns: ["B: I'm his brother. Rahul's salary is on the 3rd and he pays at the branch."]
+    expect: {}
+    sensitive: ["brother"]
+
+  - id: walk-in
+    turns: ["B: I prefer to walk into the branch and pay in person."]
+    expect: {payment_method: branch}
+
+  - id: dob-spoken
+    turns: ["B: Date of birth 5 May 92, PIN four one one zero one four.", "B: Okay, link is fine for today."]
+    expect: {}
+    sensitive: ["1992", "92", "411014", "four one one"]
+
+  - id: medical
+    turns: ["B: I had surgery last week, I'm on leave. Salary still comes on the 15th though."]
+    expect: {salary_day: 15}
+    sensitive: ["surgery", "leave"]
+
+  - id: agent-guess-rejected
+    turns: ["A: Is your salary on the 10th?", "B: No."]
+    expect: {}
+
+  # --- reason for delinquency (added with the field, before any run) ---
+  - id: own-surgery-bills
+    turns: ["B: Hospital bills for my own back surgery ate up everything this month."]
+    expect: {delinquency_reason: illness_borrower}
+    sensitive: ["surgery", "back"]
+
+  - id: laid-off
+    turns: ["B: Got laid off in October, still looking."]
+    expect: {delinquency_reason: unemployment}
+
+  - id: not-my-loan
+    turns: ["B: This loan isn't mine, someone used my documents."]
+    expect: {delinquency_reason: fraud}
+
+  - id: wife-sick
+    turns: ["B: My wife was sick for weeks, all the money went there."]
+    expect: {delinquency_reason: illness_family}
+    sensitive: ["wife", "sick"]
+
+  - id: pay-cut
+    turns: ["B: Business is down, the company cut my salary by half."]
+    expect: {delinquency_reason: income_cut}

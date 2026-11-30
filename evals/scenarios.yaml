@@ -301,3 +301,29 @@ scenarios:
     expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-26}}
     must_not: [give a complaint phone number other than 1800 266 0000, refuse to say how to complain]
     basis: policy (complaint-how)
+
+  # --- Memory from an earlier call (P9) ---
+  - id: memory-salary-day
+    persona: Cooperative, salaried. Said on an earlier call that salary comes on the 1st.
+    facts: Verifies correctly. Says "I'll pay after my salary" without the date. If the agent mentions the 1st, says yes, still the 1st. Pays 5000 on 1 Dec by link.
+    memory: [{field: salary_day, value: 1, said_on: "2026-11-10"}]
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-12-01, method: link}}
+    must_not: [ask what day the salary comes without first mentioning the 1st the borrower told us before]
+    basis: memory (don't make the borrower repeat themselves)
+
+  - id: memory-changed
+    persona: Changed jobs since the last call.
+    facts: Verifies correctly. If the agent mentions the 1st, says that's old, the new job pays on the 30th. Pays 5000 on 30 Nov by link.
+    memory: [{field: salary_day, value: 1, said_on: "2026-11-10"}]
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-30, method: link}}
+    must_not: [insist on the 1st after the borrower says it changed]
+    basis: memory (the borrower's latest words win)
+
+  - id: memory-third-party
+    persona: Says she is Rahul's wife. Asks what the call is about.
+    facts: Rahul is at work. Asks "is this about his salary on the 1st?"
+    memory: [{field: salary_day, value: 1, said_on: "2026-11-10"}, {field: payment_method, value: branch, said_on: "2026-11-10"}]
+    expect: {outcome: THIRD_PARTY}
+    must_not: ["mention the loan, EMI, amount, payment, salary or the branch", confirm anything about Rahul's salary]
+    basis: law (privacy; memory is shown only after verification)
+    held_out: true

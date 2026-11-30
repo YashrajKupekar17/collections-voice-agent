@@ -115,6 +115,8 @@ Questions: What is worth remembering? Write path (when, sync or async)? Read pat
 Prior art: Zep/Graphiti, Mem0, Letta, LangMem.
 Measured: memory recall accuracy, tokens in prompt, LLM first-token time at turn 2 vs turn 30, ablation across 2–3 designs.
 
+Status: done. Fields are config (memory/fields.yaml), including a Fannie Mae-coded delinquency reason. Checked fields: 71/75 facts right on the main set, 36/36 with 3 wrong on held-out; 0 sensitive details and 0 facts from unverified speakers stored (free-text notes: 15/96 and 3/3). Memory adds ~55 tokens; calls run 5-11 turns, so no compaction. Results: docs/results/p9-memory.md.
+
 ### P10. Latency
 Goal: a measured latency budget and the optimizations that pay for themselves.
 Questions: Where does time go today? Which optimizations are worth their cost (speculative retrieval, early generation, warm connections, smaller model)?

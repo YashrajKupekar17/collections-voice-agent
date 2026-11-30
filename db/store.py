@@ -66,3 +66,21 @@ def finish_attempt(conn, attempt_id, outcome, callback_at=None, only_if_open=Fal
         conn.execute("UPDATE attempt SET status = 'ENDED', outcome = %s, callback_at = %s, ended_at = now() "
                      "WHERE id = %s" + (" AND status <> 'ENDED'" if only_if_open else ""),
                      (outcome or "DROPPED", callback_at, attempt_id))
+
+
+def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript):
+    """The voice bot's end of call, all or nothing: the outcome and transcript, the memory job for a
+    verified call (memory/extract.py), and a stop-contact rule if the borrower asked us to stop calling.
+    The rule is per borrower, so a new case on another loan doesn't call them again either."""
+    with conn.transaction():
+        borrower_id = conn.execute(
+            "UPDATE attempt SET status = 'ENDED', outcome = %s, callback_at = %s, ended_at = now(), "
+            "verified = %s, transcript = %s WHERE id = %s RETURNING borrower_id",
+            (outcome or "DROPPED", callback_at, verified, Jsonb(transcript), attempt_id)).fetchone()[0]
+        if verified and transcript:
+            conn.execute("INSERT INTO outbox (idempotency_key, kind, payload) VALUES (%s, 'extract_memory', %s) "
+                         "ON CONFLICT (idempotency_key) DO NOTHING",
+                         (f"attempt-{attempt_id}-memory", Jsonb({"attempt_id": attempt_id})))
+        if outcome == "STOP_CONTACT":
+            conn.execute("INSERT INTO compliance.contact_rule (borrower_id, kind, set_by) "
+                         "VALUES (%s, 'stop_contact', %s)", (borrower_id, f"call:{attempt_id}"))

@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -115,10 +115,12 @@ def test_dials_never_exceed_the_limit(conn, env):
 def test_payment_signal_ends_the_wait(conn, env):
     [case] = new_case(conn)
     phone = FakePhone({case: ["NO_ANSWER"] * 3})
+    _, environment = env
 
     async def pay_after_first_call(handles):
         while phone.calls.get(case, 0) < 1:
-            await asyncio.sleep(0.05)
+            # Test-server time, so a run at night skips to the calling window instead of waiting for it.
+            await environment.sleep(timedelta(minutes=10))
         await handles[0].signal(CaseWorkflow.payment_received)
 
     assert run_journeys(env, phone, [case], before_result=pay_after_first_call) == ["CURED"]
@@ -134,7 +136,8 @@ def test_stop_contact_flag_means_no_call(conn, env):
                  (borrower,))
     conn.commit()
     phone = FakePhone({case: []})
-    assert run_journeys(env, phone, [case]) == ["stopped: stop_contact"]
+    [result] = run_journeys(env, phone, [case])
+    assert result.startswith("stopped:") and "stop_contact" in result  # at night the closed window is listed too
     assert phone.calls == {}
 
 

@@ -1,12 +1,14 @@
 """The demo borrower in Postgres, so test calls write real rows (attempt, promise, outbox)."""
 
 import hashlib
+from datetime import datetime, timezone
 
 import psycopg
 from loguru import logger
 
 from db.migrate import connect, migrate
-from db.store import finish_attempt, save_promise, start_attempt
+from db.store import finish_call, save_promise, start_attempt
+from memory.facts import load_facts
 
 import os
 
@@ -55,11 +57,13 @@ def open_call(backend, direction="outbound", attempt_id=None):
         if attempt_id:
             attempt = int(attempt_id)
             with conn.transaction():
-                case = conn.execute("UPDATE attempt SET status = 'IN_CALL' WHERE id = %s RETURNING case_id",
-                                    (attempt,)).fetchone()[0]
+                case, borrower = conn.execute("UPDATE attempt SET status = 'IN_CALL' WHERE id = %s "
+                                              "RETURNING case_id, borrower_id", (attempt,)).fetchone()
         else:
             case, borrower = demo_case(conn, backend.account)
             attempt = start_attempt(conn, case, borrower, direction)
+        # Read now, before anyone speaks; the model sees it only in the verify_identity result.
+        backend.memory = load_facts(conn, borrower, datetime.now(timezone.utc), for_agent=True)
     except psycopg.OperationalError as e:
         logger.warning(f"Postgres unreachable, this call is not saved: {e}")
         return None
@@ -68,7 +72,7 @@ def open_call(backend, direction="outbound", attempt_id=None):
 
     def close():
         try:
-            finish_attempt(conn, attempt, backend.outcome, backend.callback_at)
+            finish_call(conn, attempt, backend.outcome, backend.callback_at, backend.verified, backend.transcript())
         finally:
             conn.close()
 

@@ -1,0 +1,90 @@
+# What the agent may remember about a borrower from a call (D-021).
+# Add, remove or change a field here; no code or database change is needed. Checked at startup.
+#
+# A field earns a place only if: only the borrower knows it, something uses it on the next call or in the
+# lender's reports, and it is safe to keep. Amounts, dates, promises, account and contact details are
+# never fields: the loan system owns them.
+#
+#   type            day (1-31) | time_range ("HH:MM-HH:MM", within the calling window) | choice
+#   describe        what the extractor looks for (it reads this as its instruction)
+#   choices         choice fields only: code -> description; extra keys (e.g. fannie_mae) are kept for reports
+#   show_to_agent   true: the agent sees it after verification. false: reports and strategy only
+#   contact_rule    also written as this compliance.contact_rule kind, which the dial check enforces
+#   retention_days  deleted this long after it was said; null keeps it until the borrower changes it
+#   keep_quote      false: the quote is checked, then dropped, and only the value is stored (for sensitive fields)
+
+fields:
+  salary_day:
+    type: day
+    describe: the day of the month their salary or income arrives
+    show_to_agent: true
+    retention_days: 180
+
+  avoid_time:
+    type: time_range
+    describe: >-
+      the hours they asked us NOT to call: the blocked period, never the time they are free.
+      "Don't call before 6 PM" and "call after 6 PM" both block "08:00-18:00";
+      "not in the morning" blocks "08:00-12:00"; "not after 5" blocks "17:00-19:00"
+    show_to_agent: true
+    contact_rule: avoid_time   # a legal notice (Reg F 1006.6(b)(1)(i)): never expires on its own
+    retention_days: null
+
+  payment_method:
+    type: choice
+    describe: >-
+      how they usually prefer to pay. Only a lasting preference ("I always pay at the branch"),
+      not how they'll pay this once ("link is fine for today")
+    choices:
+      link: a payment link by SMS
+      branch: in person at a branch
+      auto_debit: auto-debit from their bank account
+    show_to_agent: true
+    retention_days: 365
+
+  # The primary reason for this delinquency, as one code (Fannie Mae Servicing Guide F-1-21 reports one
+  # "primary reason" per delinquent loan). Codes are the subset that fits unsecured retail loans; the
+  # Fannie Mae code is kept for reporting. A code, never the story: "illness_family", not who or what.
+  # Not shown to the agent: it steers strategy (a reminder vs the hardship team), not the conversation.
+  delinquency_reason:
+    type: choice
+    describe: >-
+      the main reason they missed this payment, in their own explanation. One primary reason only;
+      leave it out if they gave no reason
+    choices:
+      illness_borrower:
+        describe: "the borrower's own illness or injury"
+        fannie_mae: "002"
+      illness_family:
+        describe: "illness of a family member"
+        fannie_mae: "003"
+      death_family:
+        describe: "death in the family"
+        fannie_mae: "004"
+      income_cut:
+        describe: "salary or income delayed, cut or reduced"
+        fannie_mae: "006"
+      too_many_debts:
+        describe: "too many other loans, EMIs or bills"
+        fannie_mae: "007"
+      unemployment:
+        describe: "lost their job"
+        fannie_mae: "016"
+      business_failure:
+        describe: "their business or shop failed or shut"
+        fannie_mae: "017"
+      servicing_problem:
+        describe: "a mistake on the lender's side: double debit, wrong charge, a mandate we set up wrongly"
+        fannie_mae: "023"
+      payment_dispute:
+        describe: "they say they already paid, or the amount is wrong"
+        fannie_mae: "027"
+      fraud:
+        describe: "they say the loan isn't theirs or was taken by fraud"
+        fannie_mae: "030"
+      other:
+        describe: "any other reason they gave, including forgetting"
+        fannie_mae: "015"
+    show_to_agent: false
+    keep_quote: false   # the words are the story ("my father passed away"); keep only the code
+    retention_days: 180

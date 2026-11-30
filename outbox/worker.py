@@ -1,4 +1,4 @@
-"""Outbox worker: runs the side effects that calls queued (payment-link SMS).
+"""Outbox worker: runs the side effects that calls queued (payment-link SMS, memory extraction).
 
 Order per job: do the side effect, then mark the job done. A crash in between repeats the side effect
 on the next run (at-least-once), so every side effect must be safe to repeat: the payment link is
@@ -20,6 +20,7 @@ MAX_TRIES = 5
 BASE_DELAY_SECS = 30
 MAX_DELAY_SECS = 3600
 POLL_SECS = 2
+PURGE_EVERY_SECS = 3600
 CURRENCY = {"IN": "INR", "US": "USD"}
 
 
@@ -83,15 +84,27 @@ def payment_link_sms(gateway, sms):
 
 def main():
     import psycopg
+    from openai import OpenAI
 
     from db.migrate import database_url
+    from memory.extract import extract_memory, propose
+    from memory.facts import purge
     from outbox.providers import FakeGateway, FakeSMS
 
-    handlers = {"payment_link_sms": payment_link_sms(FakeGateway(), FakeSMS())}
+    client = OpenAI(timeout=30, max_retries=1)  # a failed try is retried by the outbox with backoff
+    handlers = {"payment_link_sms": payment_link_sms(FakeGateway(), FakeSMS()),
+                "extract_memory": extract_memory(lambda turns: propose(client, turns))}
+    last_purge = 0
     with psycopg.connect(database_url()) as conn:
         logger.info("outbox worker started")
         while True:
             run_once(conn, handlers)
+            if time.monotonic() - last_purge > PURGE_EVERY_SECS:
+                with conn.transaction():
+                    removed = purge(conn, datetime.now(timezone.utc))
+                if removed:
+                    logger.info(f"purged {removed} facts past retention")
+                last_purge = time.monotonic()
             time.sleep(POLL_SECS)
 
 

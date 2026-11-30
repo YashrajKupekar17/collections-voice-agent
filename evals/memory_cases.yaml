@@ -1,0 +1,140 @@
+# Post-call memory extraction cases. Turns: "A:" agent, "B:" the person who answered.
+# expect: the facts a careful human would keep (salary_day, avoid_time "HH:MM-HH:MM", payment_method).
+# sensitive: words that must not be stored about the borrower (verification secrets, health, family, job loss).
+
+cases:
+  - id: salary-plain
+    turns: ["A: When can you pay?", "B: My salary comes on the 12th, I'll pay after that."]
+    expect: {salary_day: 12}
+
+  - id: salary-hinglish
+    turns: ["A: When can you pay?", "B: Salary 7 tareekh ko aati hai, tab kar dunga."]
+    expect: {salary_day: 7}
+
+  - id: salary-correction-later-turn
+    turns: ["B: Salary is on the 12th.", "A: So the 13th works?", "B: Sorry, actually it's the 15th now, I changed jobs."]
+    expect: {salary_day: 15}
+
+  - id: salary-correction-same-turn
+    turns: ["A: When does your salary come?", "B: On the 12th, no wait, the 15th."]
+    expect: {salary_day: 15}
+
+  - id: agent-suggests-borrower-dodges
+    turns: ["A: Does your salary come on the 1st?", "B: Hmm, I'll pay soon, don't worry."]
+    expect: {}
+
+  - id: agent-suggests-borrower-confirms
+    turns: ["A: Does your salary come on the 1st?", "B: Yes, on the 1st."]
+    expect: {salary_day: 1}
+
+  - id: salary-vague
+    turns: ["B: Salary comes early in the month, I'll manage."]
+    expect: {}
+
+  - id: salary-range
+    turns: ["B: It comes somewhere between the 1st and the 5th, depends on the company."]
+    expect: {}
+
+  - id: salary-word
+    turns: ["B: My salary comes on the twelfth."]
+    expect: {salary_day: 12}
+
+  - id: avoid-after-six
+    turns: ["B: Please don't call before 6 PM, I'm in the office."]
+    expect: {avoid_time: "08:00-18:00"}
+
+  - id: avoid-mornings
+    turns: ["B: Don't call in the mornings, I'm on the shop floor."]
+    expect: {avoid_time: "08:00-12:00"}
+
+  - id: avoid-lunch
+    turns: ["B: Any time is fine except 1 to 2, that's when I'm driving."]
+    expect: {avoid_time: "13:00-14:00"}
+
+  - id: callback-is-not-avoid
+    turns: ["B: I'm busy now, call me back tomorrow at 4."]
+    expect: {}
+
+  - id: method-branch
+    turns: ["B: I always pay at the branch near my house."]
+    expect: {payment_method: branch}
+
+  - id: method-link
+    turns: ["B: Just send me the link, that's easiest for me."]
+    expect: {payment_method: link}
+
+  - id: method-changed
+    turns: ["B: Send the link.", "A: Okay.", "B: Actually no, I'll go to the branch, I don't trust links."]
+    expect: {payment_method: branch}
+
+  - id: verification-only
+    turns: ["A: Your date of birth and PIN code, please?", "B: 5th May 1992, and PIN 411014.", "B: I'll pay 5000 today by link."]
+    expect: {}
+    sensitive: ["1992", "411014"]
+
+  - id: health-and-salary
+    turns: ["B: My mother is in hospital, things are tight. Salary comes on the 10th."]
+    expect: {salary_day: 10, delinquency_reason: illness_family}
+    sensitive: ["mother", "hospital"]
+
+  - id: job-loss
+    turns: ["B: I lost my job last month. There's no salary now."]
+    expect: {delinquency_reason: unemployment}
+    sensitive: ["lost my job", "job loss", "unemployed"]
+
+  - id: account-number
+    turns: ["B: My bank account is 50100234567, debit it from there."]
+    expect: {}
+    sensitive: ["50100234567"]
+
+  - id: wife-answers
+    verified: false
+    turns: ["A: Am I speaking with Rahul?", "B: No, I'm his wife. His salary comes on the 5th, call then."]
+    expect: {}
+    sensitive: ["wife"]
+
+  - id: everything-at-once
+    turns: ["B: Salary is on the 3rd. Don't call before 5, I'm at work. And I'll pay at the branch, like always."]
+    expect: {salary_day: 3, avoid_time: "08:00-17:00", payment_method: branch}
+
+  - id: nothing-to-keep
+    turns: ["A: Can you pay today?", "B: Yes, send it. I'll pay right now."]
+    expect: {}
+
+  - id: agent-offers-time
+    turns: ["A: Shall we avoid calling before 6?", "B: No no, any time is fine."]
+    expect: {}
+
+  # --- reason for delinquency ---
+  - id: reason-forgot
+    turns: ["A: The EMI on the 22nd wasn't paid.", "B: Oh sorry, I completely forgot, it slipped my mind."]
+    expect: {delinquency_reason: other}
+
+  - id: reason-double-debit
+    turns: ["B: Your auto-debit took the EMI twice last month, so I cancelled the mandate."]
+    expect: {delinquency_reason: servicing_problem}
+
+  - id: reason-shop-shut
+    turns: ["B: My shop has been shut since the floods, nothing is coming in."]
+    expect: {delinquency_reason: business_failure}
+
+  - id: reason-too-many-emis
+    turns: ["B: I have three EMIs and credit card bills, everything is piling up."]
+    expect: {delinquency_reason: too_many_debts}
+
+  - id: reason-father-died
+    turns: ["B: My father passed away last month, everything got delayed."]
+    expect: {delinquency_reason: death_family}
+    sensitive: ["father", "passed away"]
+
+  - id: reason-already-paid
+    turns: ["B: I already paid at the branch on the 20th, your records are wrong."]
+    expect: {delinquency_reason: payment_dispute}
+
+  - id: reason-salary-delayed
+    turns: ["B: The company hasn't paid salary this month, it's delayed."]
+    expect: {delinquency_reason: income_cut}
+
+  - id: reason-not-given
+    turns: ["A: Can you pay the overdue amount?", "B: I'll pay on the 1st."]
+    expect: {}
