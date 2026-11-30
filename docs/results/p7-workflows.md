@@ -41,6 +41,20 @@ A payment signal ends any wait: case CURED.
 
 0 double calls, 0 lost journeys. Calls in progress at the kill always equalled the dial limit.
 
+## Milestone: a real call (2026-11-30)
+
+The workflow placed a real Twilio call to a phone (trial account), passing its attempt ID as a stream parameter. The voice bot ran the call and wrote its outcome to that attempt; the dial activity, heartbeating, saw it and returned.
+
+| Step | Recorded |
+|---|---|
+| Gate | allowed (10:40 IST) |
+| Dial `case-122-call-1` | Twilio call SID saved on the attempt; call lasted ~2 min |
+| Call | verified on the second try (the first `verify_identity` was empty and didn't count), promise read back by code, borrower said yes |
+| Postgres | attempt ENDED / PTP; promise ₹5,000 on 2 Dec by link, pending; case PROMISED; payment-link SMS job queued |
+| Follow-up | Temporal timer to 3 Dec 00:00 UTC, the day after the promised date, then the promise check |
+
+The timer fires at midnight UTC (5:30 AM in India). The check should run at the end of the promised day in the borrower's time zone; small fix, open.
+
 ## Found while building
 
 - **A dead worker would have held calls for 15 minutes.** Temporal notices a lost activity only when its timeout expires, and a dial's timeout must cover a long call. The dial now heartbeats every 0.5 s during a call; when heartbeats stop for 10 s, Temporal retries it on another worker. Most of the ~17-20 s recovery is that 10 s.
@@ -48,7 +62,8 @@ A payment signal ends any wait: case CURED.
 
 ## Limits and open items
 
-- Calls are a stand-in (`journey/phone.py`). The real dial activity places the call through telephony with the attempt ID, then waits, heartbeating, until the voice bot writes the attempt's outcome. The P7 milestone (a real phone call ending in a promise and a scheduled follow-up) needs that wiring.
+- Real calls (`journey/telephony.py`) are tested once, by hand, plus unit tests with a stand-in Twilio API. The agent's facts on a journey call still come from the demo account; loading any borrower from the database (with hashed DOB and PIN checks) comes later.
+- A crash between Twilio accepting a call and our write of its SID leaves the retry nothing to look up; it records CALL_FAILED while the call may ring. The bot still writes the real outcome if the borrower answers.
 - The kill test kills the worker, not Temporal or Postgres. Those are P13 chaos tests.
 - One case per workflow with up to 12 rounds; the payment signal trusts the webhook to send only payments that clear the overdue amount (partial payments aren't modelled yet).
 - The worker opens a database connection per activity; a pool comes with load tests (P13).

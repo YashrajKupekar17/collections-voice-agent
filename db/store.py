@@ -59,8 +59,10 @@ def start_attempt(conn, case_id, borrower_id, direction="outbound"):
             "RETURNING id", (case_id, borrower_id, direction)).fetchone()[0]
 
 
-def finish_attempt(conn, attempt_id, outcome, callback_at=None):
-    """Writes how the call ended. A call that ended without an outcome (the line dropped) is DROPPED."""
+def finish_attempt(conn, attempt_id, outcome, callback_at=None, only_if_open=False):
+    """Writes how the call ended. A call that ended without an outcome (the line dropped) is DROPPED.
+    only_if_open: leave an outcome someone else (the voice bot) already wrote."""
     with conn.transaction():
         conn.execute("UPDATE attempt SET status = 'ENDED', outcome = %s, callback_at = %s, ended_at = now() "
-                     "WHERE id = %s", (outcome or "DROPPED", callback_at, attempt_id))
+                     "WHERE id = %s" + (" AND status <> 'ENDED'" if only_if_open else ""),
+                     (outcome or "DROPPED", callback_at, attempt_id))

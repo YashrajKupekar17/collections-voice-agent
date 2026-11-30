@@ -8,7 +8,9 @@ from loguru import logger
 from db.migrate import connect, migrate
 from db.store import finish_attempt, save_promise, start_attempt
 
-DEMO_PHONE = "+910000000000"  # fake number: the outbox's SMS provider is a stand-in
+import os
+
+DEMO_PHONE = "+910000000000"  # fake number, used unless MY_PHONE_NUMBER is set (real test calls)
 
 
 def sha(value):
@@ -28,8 +30,10 @@ def demo_case(conn, account):
             "INSERT INTO loan (lms_id, borrower_id, emi, overdue_amount, dpd) VALUES (%s, %s, %s, %s, %s) "
             "ON CONFLICT (lms_id) DO UPDATE SET overdue_amount = EXCLUDED.overdue_amount RETURNING id",
             (account["loan_number"], borrower, account["emi"], account["overdue"], account["dpd"])).fetchone()[0]
+        phone = os.environ.get("MY_PHONE_NUMBER", DEMO_PHONE)
+        conn.execute("DELETE FROM contact_point WHERE borrower_id = %s AND phone <> %s", (borrower, phone))
         conn.execute("INSERT INTO contact_point (borrower_id, phone) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                     (borrower, DEMO_PHONE))
+                     (borrower, phone))
         case = conn.execute("SELECT id FROM collection_case WHERE loan_id = %s AND closed_at IS NULL",
                             (loan,)).fetchone()
         if case is None:
@@ -38,16 +42,24 @@ def demo_case(conn, account):
     return case[0], borrower
 
 
-def open_call(backend, direction="outbound"):
+def open_call(backend, direction="outbound", attempt_id=None):
     """Gives the call an attempt row and saves its promises to Postgres.
+    attempt_id: the row a journey's dial already wrote (passed through Twilio); otherwise a new one is made.
+    The agent's facts still come from the demo account: loading any borrower from the database comes later.
     Returns a function that writes the outcome at the end of the call, or None if Postgres is unreachable
     (the call then runs in memory; a real dial would not happen at all, D-003)."""
     try:
         # The voice bot calls Postgres from its event loop: timeouts keep a stall from freezing every call.
         conn = connect()
         migrate(conn)
-        case, borrower = demo_case(conn, backend.account)
-        attempt = start_attempt(conn, case, borrower, direction)
+        if attempt_id:
+            attempt = int(attempt_id)
+            with conn.transaction():
+                case = conn.execute("UPDATE attempt SET status = 'IN_CALL' WHERE id = %s RETURNING case_id",
+                                    (attempt,)).fetchone()[0]
+        else:
+            case, borrower = demo_case(conn, backend.account)
+            attempt = start_attempt(conn, case, borrower, direction)
     except psycopg.OperationalError as e:
         logger.warning(f"Postgres unreachable, this call is not saved: {e}")
         return None

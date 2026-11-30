@@ -251,12 +251,12 @@ def build_call(backend):
 async def bot(runner_args: RunnerArguments):
     session = uuid.uuid4().hex[:8]
     backend = Backend(demo_account(), enforce=AGENT.ENFORCE, today=TODAY_DATE)
-    close_call = open_call(backend)
-
     transport = await create_transport(runner_args, {
         "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
         "twilio": lambda: FastAPIWebsocketParams(audio_in_enabled=True, audio_out_enabled=True),
     })
+    call_data = getattr(runner_args, "call_data", None)  # a phone call: Twilio's stream parameters
+    close_call = open_call(backend, attempt_id=call_data["body"].get("attempt_id") if call_data else None)
     p, _ = build_call(backend)
     logger.info(f"session {session}: agent={AGENT.VERSION}, stack={STACK}, turn_mode={TURN_MODE}, "
                 f"llm={AGENT.MODEL}")

@@ -82,7 +82,8 @@ class Activities:
                 attempt_id, status = row
                 if status != "ENDED":  # we dialed, then failed before the result was written
                     activity.logger.warning(f"{dial_key}: retry finds attempt {attempt_id} unfinished; looking it up")
-                    finish_attempt(conn, attempt_id, self.phone.lookup(attempt_id) or "CALL_FAILED")
+                    outcome = self.phone.lookup(conn, attempt_id, activity.heartbeat)
+                    finish_attempt(conn, attempt_id, outcome or "CALL_FAILED", only_if_open=True)
             return call_result(conn, attempt_id)
 
     @activity.defn

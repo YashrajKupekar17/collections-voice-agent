@@ -60,7 +60,7 @@ class FakePhone:
             with self._lock:
                 self.in_progress -= 1
 
-    def lookup(self, attempt_id):
+    def lookup(self, conn, attempt_id, heartbeat=lambda: None):
         """The provider's record of a call we placed (Twilio: fetch the call by its SID)."""
         if attempt_id in self.placed:
             return self.placed[attempt_id]

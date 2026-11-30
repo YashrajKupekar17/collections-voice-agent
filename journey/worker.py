@@ -1,12 +1,15 @@
 """Runs case journeys. Two workers: one for the journey steps, one for dials, which runs at most DIAL_LIMIT at once.
 
 Run:  docker compose up -d   (Postgres + Temporal)
-      uv run python -m journey.worker
-Start a journey:  uv run python -m journey.start <case_id>
+      uv run python -m journey.worker                                       (stand-in calls)
+      PHONE=twilio TUNNEL_HOST=<host> uv run python -m journey.worker       (real calls)
+Start a journey:  uv run python -m journey.start [case_id]   (no id: a fresh demo case)
 """
 
 import asyncio
 import os
+
+from dotenv import load_dotenv
 from concurrent.futures import ThreadPoolExecutor
 
 from temporalio.client import Client
@@ -32,13 +35,17 @@ def workers(client, phone, db_url=None, dial_limit=DIAL_LIMIT):
 async def main():
     from journey.phone import FakePhone
 
-    # Until telephony is wired to journeys, calls are the stand-in: every call ends with FAKE_OUTCOME.
-    phone = FakePhone({}, call_secs=float(os.environ.get("FAKE_CALL_SECS", "2")),
-                      default=os.environ.get("FAKE_OUTCOME", "NO_ANSWER"), record=os.environ.get("FAKE_PROVIDER_LOG"))
+    if os.environ.get("PHONE") == "twilio":  # real calls; the voice bot must run with -t twilio -x <host>
+        from journey.telephony import TwilioPhone
+        phone = TwilioPhone(os.environ["TUNNEL_HOST"])
+    else:  # the stand-in: every call ends with FAKE_OUTCOME
+        phone = FakePhone({}, call_secs=float(os.environ.get("FAKE_CALL_SECS", "2")),
+                          default=os.environ.get("FAKE_OUTCOME", "NO_ANSWER"), record=os.environ.get("FAKE_PROVIDER_LOG"))
     client = await Client.connect(TEMPORAL)
     steps, dials = workers(client, phone)
     await asyncio.gather(steps.run(), dials.run())
 
 
 if __name__ == "__main__":
+    load_dotenv()
     asyncio.run(main())
