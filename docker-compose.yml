@@ -1,4 +1,4 @@
-# Local stack. Temporal is added in P7, the app processes in their phases.
+# Local stack: Postgres, and Temporal storing its state in the same Postgres server.
 services:
   postgres:
     image: postgres:17
@@ -14,6 +14,28 @@ services:
       test: ["CMD-SHELL", "pg_isready -U yk"]
       interval: 2s
       retries: 15
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: yk
+      POSTGRES_PWD: yk
+      POSTGRES_SEEDS: postgres
+    ports:
+      - "7233:7233"
+
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    depends_on: [temporal]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "8080:8080"
 
 volumes:
   pgdata:

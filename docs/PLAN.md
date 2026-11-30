@@ -94,6 +94,7 @@ Goal: each account's journey (reminder → promise → payment check → follow-
 Questions: Why not cron plus a queue? What survives a worker crash? How do we pace a campaign so we don't exceed concurrency or provider limits?
 Prior art: Temporal (Uber Cadence lineage), Netflix Conductor, AWS Step Functions.
 Measured: workflow completion under worker kills, campaign throughput.
+Status: workflows done; milestone open. 8 journey tests on time-skipping Temporal; kill -9 during calls: 120/120 journeys finished, 0 double calls. Calls are a stand-in until telephony is wired to the dial activity. Results: docs/results/p7-workflows.md.
 
 Milestone: a real outbound reminder call ends with a validated promise-to-pay in Postgres and a scheduled follow-up.
 

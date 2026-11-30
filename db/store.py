@@ -30,6 +30,8 @@ def save_promise(conn, case_id, attempt_id, instalments, method):
             existing = conn.execute("SELECT id FROM promise WHERE idempotency_key = %s", (key,)).fetchone()
             return existing[0], False
         promise_id = row[0]
+        conn.execute("UPDATE promise SET status = 'replaced' WHERE case_id = %s AND status = 'pending' AND id <> %s",
+                     (case_id, promise_id))  # one live promise per case: the newest
         if method == "link":
             # The outbox row commits with the promise, so there is never a promise without its SMS
             # or an SMS for a promise that rolled back. A worker sends it after the call.

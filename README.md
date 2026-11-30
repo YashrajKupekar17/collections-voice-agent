@@ -69,7 +69,7 @@ The agent is tested before it talks to anyone. An LLM plays the borrower across 
 | Voice pipeline on a real phone line, per-stage latency | In progress |
 | Compliance engine in code | Done |
 | Promises, outbox, idempotency | Done |
-| Temporal workflows | Planned |
+| Temporal workflows | Done (real calls not wired yet) |
 | Policy RAG, borrower memory, latency work | Planned |
 | Guardrails and human handoff | Planned |
 | Observability, load and chaos tests | Planned |

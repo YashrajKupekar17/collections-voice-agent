@@ -18,6 +18,13 @@ def database_url():
     return os.environ.get("DATABASE_URL", DEFAULT_URL)
 
 
+def connect(url=None):
+    """A connection for app code. autocommit: each `with conn.transaction()` is a real transaction, never a
+    savepoint inside one left open. Timeouts: a lock wait or slow query fails fast instead of stalling a call."""
+    return psycopg.connect(url or database_url(), connect_timeout=2, autocommit=True,
+                           options="-c statement_timeout=2000 -c lock_timeout=1000")
+
+
 def migrate(conn):
     """Apply pending migrations. Returns the names applied."""
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations "
