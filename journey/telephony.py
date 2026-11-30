@@ -22,6 +22,7 @@ MAX_CALL_SECS = 20 * 60
 class TwilioPhone:
     def __init__(self, host):
         self.host = host  # the public host of the voice bot (the tunnel), as for voice/dial.py
+        self.from_number = os.environ["TWILIO_PHONE_NUMBER"]
         self.client = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
 
     def dial(self, conn, attempt_id, case_id, now, heartbeat=lambda: None):
@@ -31,7 +32,7 @@ class TwilioPhone:
             "WHERE c.id = %s ORDER BY cp.id LIMIT 1", (case_id,)).fetchone()[0]
         twiml = (f'<Response><Connect><Stream url="wss://{self.host}/ws">'
                  f'<Parameter name="attempt_id" value="{attempt_id}"/></Stream></Connect></Response>')
-        call = self.client.calls.create(to=phone, from_=os.environ["TWILIO_PHONE_NUMBER"], twiml=twiml)
+        call = self.client.calls.create(to=phone, from_=self.from_number, twiml=twiml)
         with conn.transaction():
             conn.execute("UPDATE attempt SET provider_call_id = %s WHERE id = %s", (call.sid, attempt_id))
         self.wait_for_end(conn, attempt_id, call.sid, heartbeat)

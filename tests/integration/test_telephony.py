@@ -27,7 +27,7 @@ class FakeCalls:
 
 def phone_with(statuses):
     phone = telephony.TwilioPhone.__new__(telephony.TwilioPhone)  # skip __init__: no real Twilio client
-    phone.host = "example.ngrok.app"
+    phone.host, phone.from_number = "example.ngrok.app", "+15550000000"
     phone.client = type("Client", (), {"calls": FakeCalls(statuses)})()
     return phone
 
