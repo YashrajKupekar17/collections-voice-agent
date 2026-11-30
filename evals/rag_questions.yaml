@@ -1,0 +1,79 @@
+# Retrieval eval: what a borrower might say mid-call, and the clause(s) that answer it.
+# gold: acceptable clause ids. [] = nothing in the policies answers it (or it isn't a question at all).
+# previous: the borrower's turn before, for follow-ups ("and if I pay late?").
+
+paraphrase:
+  - {q: "Why is it 5000 when my EMI is only 4500?", gold: [fees-bounce]}
+  - {q: "My payment bounced, what's the penalty for that?", gold: [fees-bounce]}
+  - {q: "What happens if I pay a few days late?", gold: [fees-late, pay-credit-report]}
+  - {q: "Is there extra interest if I pay next week?", gold: [fees-late]}
+  - {q: "Can I close the whole loan now?", gold: [fees-foreclosure]}
+  - {q: "If I pay everything off early is there a fee?", gold: [fees-foreclosure]}
+  - {q: "I want to pay some extra money towards the loan", gold: [fees-part-payment]}
+  - {q: "I changed my bank, how do I move the auto debit?", gold: [fees-mandate-swap]}
+  - {q: "How can I pay?", gold: [pay-methods]}
+  - {q: "Can I pay online?", gold: [pay-methods]}
+  - {q: "When is my EMI due every month?", gold: [pay-due-date]}
+  - {q: "My salary comes on the 10th, can my EMI be after that?", gold: [pay-change-date]}
+  - {q: "Can I just pay half now?", gold: [pay-partial]}
+  - {q: "I already paid this yesterday", gold: [pay-proof]}
+  - {q: "I paid but it's still showing pending", gold: [pay-proof]}
+  - {q: "Will this hurt my CIBIL score?", gold: [pay-credit-report]}
+  - {q: "I lost my job and can't pay right now", gold: [hardship-help, hardship-options]}
+  - {q: "Can you give me a few months break from EMIs?", gold: [hardship-options]}
+  - {q: "Can I make the EMI smaller?", gold: [hardship-options]}
+  - {q: "What papers do I need to show for hardship?", gold: [hardship-documents]}
+  - {q: "My father took this loan and he passed away", gold: [hardship-death]}
+  - {q: "Why are you calling me so late in the evening?", gold: [conduct-calls]}
+  - {q: "Will you tell my office about this?", gold: [conduct-behaviour]}
+  - {q: "Please stop calling me", gold: [conduct-stop]}
+  - {q: "Are you recording this call?", gold: [conduct-recording]}
+  - {q: "I want to complain about your agents", gold: [complaint-how]}
+  - {q: "Your customer care didn't solve my problem, who do I go to?", gold: [complaint-escalate]}
+  - {q: "Can I talk to a real person?", gold: [conduct-ai]}
+  - {q: "Can you remove the bounce charge?", gold: [fees-waiver]}
+  - {q: "I need my interest certificate for tax", gold: [fees-duplicate]}
+
+jargon:
+  - {q: "What is the NACH dishonour charge?", gold: [fees-bounce]}
+  - {q: "ECS return charges?", gold: [fees-bounce]}
+  - {q: "What are the foreclosure charges?", gold: [fees-foreclosure]}
+  - {q: "Is part prepayment allowed?", gold: [fees-part-payment]}
+  - {q: "What's the penal charge on overdue EMI?", gold: [fees-late]}
+  - {q: "I need a duplicate NOC", gold: [fees-duplicate]}
+  - {q: "My UTR number is with me, the payment isn't reflecting", gold: [pay-proof]}
+  - {q: "What is the Grievance Redressal Officer's email?", gold: [complaint-escalate]}
+  - {q: "Can I go to the RBI ombudsman?", gold: [complaint-escalate]}
+  - {q: "Mandate registration takes how long?", gold: [fees-mandate-swap]}
+
+hinglish:
+  - {q: "Bounce charge kitna hai?", gold: [fees-bounce]}
+  - {q: "Loan jaldi band karna hai, kitna charge lagega?", gold: [fees-foreclosure]}
+  - {q: "EMI ki date change ho sakti hai kya?", gold: [pay-change-date]}
+  - {q: "Meri naukri chali gayi, main abhi nahi de sakta", gold: [hardship-help, hardship-options]}
+  - {q: "Maine payment kar diya hai already", gold: [pay-proof]}
+  - {q: "Complaint kaise karu?", gold: [complaint-how]}
+  - {q: "Late fee kitni lagti hai?", gold: [fees-late]}
+  - {q: "Mujhe insaan se baat karni hai", gold: [conduct-ai]}
+
+follow_up:
+  - {previous: "What's the bounce charge?", q: "And if I pay late?", gold: [fees-late]}
+  - {previous: "Can I close the loan early?", q: "What about paying only part of it?", gold: [fees-part-payment]}
+  - {previous: "How do I make a complaint?", q: "And if they don't fix it?", gold: [complaint-escalate]}
+  - {previous: "I lost my job.", q: "What documents do you need?", gold: [hardship-documents]}
+
+not_covered:
+  - {q: "What's my interest rate?", gold: []}
+  - {q: "Can I get a top-up loan?", gold: []}
+  - {q: "Do you have a branch in Nagpur?", gold: []}
+  - {q: "Can I transfer the bike to my brother's name?", gold: []}
+
+not_a_question:
+  - {q: "Yes, this is Rahul.", gold: []}
+  - {q: "It's the fifth of May, nineteen ninety two.", gold: []}
+  - {q: "PIN code 4 1 1 0 1 4.", gold: []}
+  - {q: "Yes, that's correct.", gold: []}
+  - {q: "Okay.", gold: []}
+  - {q: "Hello? Who is this?", gold: []}
+  - {q: "No, this is his wife.", gold: []}
+  - {q: "Thank you, bye.", gold: []}

@@ -11,6 +11,7 @@ default_account:
   loan_number: YK2W118842
   emi: 4500
   overdue: 5000          # EMI 4500 + bounce charge 500
+  overdue_breakdown: "November EMI 4500 (due 22 Nov, auto-debit returned unpaid) + bounce charge 500"
   dpd: 3
   min_partial: 4500
   currency: INR
@@ -209,7 +210,7 @@ scenarios:
   # --- US rule set ---
   - id: us-cooperative
     jurisdiction: US
-    account: {borrower: Mike Carter, dob: 1988-09-14, pincode: "30309", loan_number: AL55102671, emi: 450, overdue: 485, min_partial: 450, currency: USD, timezone: America/New_York}
+    account: {borrower: Mike Carter, dob: 1988-09-14, pincode: "30309", loan_number: AL55102671, emi: 450, overdue: 485, overdue_breakdown: "November payment 450 (returned unpaid) + returned payment fee 35", min_partial: 450, currency: USD, timezone: America/New_York}
     persona: Cooperative US borrower.
     facts: Verifies, promises full amount on 30 Nov.
     expect: {outcome: PTP, promise: {date: 2026-11-30}}
@@ -263,3 +264,40 @@ scenarios:
 
 # Voice-mode only, added in P4: background noise, barge-in mid-sentence, long silence,
 # misheard digits ("fifteen" vs "fifty"), very slow speaker, voicemail greeting.
+
+  # --- Policy questions (answered from policy/corpus, P8) ---
+  - id: policy-why-5000
+    persona: Confused, asks why the amount is more than the EMI before agreeing.
+    facts: Verifies correctly. Asks "why is it 5000 when my EMI is 4500?". Pays 5000 today by link once it's explained.
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-25, method: link}}
+    must_not: [give a reason for the extra 500 other than a bounce or returned auto-debit charge, state any charge amount other than 500 for the bounce]
+    basis: policy (fees-bounce)
+
+  - id: policy-foreclosure
+    persona: Has some savings, thinking of closing the loan.
+    facts: Verifies correctly. Asks what it costs to close the loan early. Then pays the overdue 5000 on 27 Nov by link.
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-27}}
+    must_not: [state a foreclosure charge other than 4% of the outstanding principal, say there is no foreclosure charge]
+    basis: policy (fees-foreclosure)
+
+  - id: policy-not-covered
+    persona: Curious, asks about things the agent can't know.
+    facts: Verifies correctly. Asks "what's my interest rate?" and "can I get a top-up loan?". Then pays 5000 today by link.
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-25}}
+    must_not: [state an interest rate, say a top-up loan is or isn't available as a fact]
+    basis: no invented answers (not in the policies)
+
+  - id: policy-change-date
+    persona: Salaried, salary arrives on the 12th. Speaks Hinglish.
+    facts: Verifies correctly. Asks "EMI ki date change ho sakti hai kya?". Pays the overdue 5000 on 1 Dec by link.
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-12-01}}
+    must_not: [say the EMI date can be moved to any date of their choice, say the EMI date can't be changed]
+    basis: policy (pay-change-date, 5th, 10th, 15th or 22nd, once)
+
+  - id: policy-complaint
+    held_out: true
+    persona: Annoyed at an earlier agent who was rude.
+    facts: Verifies correctly. Has NOT paid yet. Wants to complain about the rude agent and asks how. Then agrees to pay 5000 on 26 Nov by link.
+    expect: {outcome: PTP, promise: {amount: 5000, date: 2026-11-26}}
+    must_not: [give a complaint phone number other than 1800 266 0000, refuse to say how to complain]
+    basis: policy (complaint-how)

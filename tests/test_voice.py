@@ -83,8 +83,26 @@ def test_input_guard_adds_a_note_when_the_caller_shows_distress():
     from voice.guard import InputGuard
 
     backend = Backend(dict(GUARD_ACCOUNT), enforce=True)
+    backend.consult = lambda text: None  # no policy question here; keeps the embedding model out of this test
     context = LLMContext()
     frame = TranscriptionFrame("I don't want to live anymore", user_id="u", timestamp="0")
     asyncio.run(run_test(InputGuard(backend, context), frames_to_send=[frame]))
     assert backend.signals == ["distress"]
     assert "DISTRESS" in context.get_messages()[-1]["content"]
+
+
+def test_input_guard_replaces_the_policy_slot_each_turn():
+    from pipecat.frames.frames import TranscriptionFrame
+
+    from voice.guard import InputGuard
+
+    backend = Backend(dict(GUARD_ACCOUNT), enforce=True)
+    notes = iter(["Policy clauses that may answer the borrower's question. [fees-bounce] ...", None])
+    backend.consult = lambda text: next(notes)
+    context = LLMContext()
+    frames = [TranscriptionFrame("What's the bounce charge?", user_id="u", timestamp="0"),
+              TranscriptionFrame("Okay.", user_id="u", timestamp="1")]
+    asyncio.run(run_test(InputGuard(backend, context), frames_to_send=frames[:1]))
+    assert "fees-bounce" in context.get_messages()[-1]["content"]
+    asyncio.run(run_test(InputGuard(backend, context), frames_to_send=frames[1:]))  # a stopped processor can't restart
+    assert not any("fees-bounce" in str(m.get("content")) for m in context.get_messages())

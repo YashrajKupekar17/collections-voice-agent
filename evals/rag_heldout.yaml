@@ -1,0 +1,34 @@
+# Held-out retrieval questions, written after the clauses' "Asked as" phrasings, in different words.
+# Not used to tune anything. Same format as rag_questions.yaml.
+
+paraphrase:
+  - {q: "The bank returned my EMI, are you charging me for that?", gold: [fees-bounce]}
+  - {q: "How much do I owe extra if I'm two weeks behind?", gold: [fees-late]}
+  - {q: "I got some bonus money, can I finish the loan with it?", gold: [fees-foreclosure, fees-part-payment]}
+  - {q: "I switched to HDFC from SBI, what do I do about the monthly deduction?", gold: [fees-mandate-swap]}
+  - {q: "Do you take Google Pay?", gold: [pay-methods]}
+  - {q: "On which day does the money get cut from my account?", gold: [pay-due-date]}
+  - {q: "The 5th is bad for me, I get paid on the 12th", gold: [pay-change-date]}
+  - {q: "I can manage 2000 today, is that okay?", gold: [pay-partial]}
+  - {q: "I sent it through PhonePe this morning", gold: [pay-proof]}
+  - {q: "Will banks refuse me loans later because of this?", gold: [pay-credit-report]}
+  - {q: "My shop has been closed for two months, I have no money", gold: [hardship-help, hardship-options]}
+  - {q: "Can the loan be spread over more months?", gold: [hardship-options]}
+  - {q: "My husband who had this loan died last month", gold: [hardship-death]}
+  - {q: "Your people keep calling my neighbours", gold: [conduct-behaviour, complaint-how]}
+  - {q: "Just send me messages, no more phone calls", gold: [conduct-stop]}
+  - {q: "Who can I write to above customer care?", gold: [complaint-escalate]}
+  - {q: "Can someone from your office call me instead of a machine?", gold: [conduct-ai]}
+  - {q: "Can you forgive the 500 rupees?", gold: [fees-waiver, fees-bounce]}
+
+hinglish:
+  - {q: "Mera EMI bounce kyun hua aur uska charge kya hai?", gold: [fees-bounce]}
+  - {q: "Paise kaise bhejun, UPI chalega?", gold: [pay-methods]}
+  - {q: "Mere papa ka dehant ho gaya, unka loan tha", gold: [hardship-death]}
+  - {q: "Mujhe call mat karo, SMS bhejo", gold: [conduct-stop]}
+
+not_a_question:
+  - {q: "Yeah it's me, go ahead.", gold: []}
+  - {q: "Fifth May ninety two.", gold: []}
+  - {q: "Fine, the 28th by link.", gold: []}
+  - {q: "Sorry, I didn't catch that.", gold: []}

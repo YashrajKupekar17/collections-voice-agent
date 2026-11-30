@@ -4,12 +4,13 @@ Implements the agent's tools and records everything the agent does,
 so the checker can compare the final state with the scenario's expected result.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from compliance.input import DISTRESS_CLOSING, NOTES, check_input
-from compliance.output import check_reply, safe_line
+from compliance.output import check_reply, numbers_in, safe_line
 from compliance.rules import PROMISE
 from compliance.tools import check_tool
 
@@ -165,6 +166,7 @@ class Backend:
     blocks: list = field(default_factory=list)
     signals: list = field(default_factory=list)
     heard: list = field(default_factory=list)  # what the caller said, for the read-back rule
+    policy: list = field(default_factory=list)  # clauses retrieved for the current turn
     partial_postal: str = ""
     pending_promise: dict | None = None  # read back, waiting for the borrower's yes
     save: object = None  # save(instalments, method) -> (promise_id, created): Postgres (db.store); None keeps it in memory
@@ -230,7 +232,7 @@ class Backend:
 
     def account_details(self):
         a = self.account
-        keys = ["loan_number", "currency", "emi", "overdue", "dpd", "min_partial", "history"]
+        keys = ["loan_number", "currency", "emi", "overdue", "overdue_breakdown", "dpd", "min_partial", "history"]
         return {k: a[k] for k in keys if k in a}
 
     def last_promise_date(self):
@@ -301,10 +303,28 @@ class Backend:
         self.signals += new
         return [NOTES[s] for s in new]
 
+    def consult(self, text):
+        """Policy clauses for what the caller just said (call after hear). Returns the note for the model's
+        policy slot, or None when the turn isn't a policy question."""
+        from policy.search import context_note, lookup
+
+        if not self.verified or os.environ.get("POLICY_RAG") == "off":  # off: ablation runs
+            # Before verification, policy talk tells a third party there's a loan: withhold it, don't filter it.
+            self.policy = []
+            return None
+        previous = self.heard[-2] if len(self.heard) > 1 else ""
+        self.policy = lookup(text, previous)
+        return context_note(self.policy) if self.policy else None
+
+    def allowed_amounts(self):
+        a = self.account
+        known = " ".join(str(a.get(k, "")) for k in ("emi", "overdue", "min_partial", "overdue_breakdown"))
+        return numbers_in(known + " " + " ".join(c["text"] for c in self.policy) + " " + " ".join(self.heard))
+
     def check(self, sentence):
         """Checkpoint 5 for one sentence, with this call's state."""
         return check_reply(sentence, self.account, self.verified, distress="distress" in self.signals,
-                           caller_said=" ".join(self.heard))
+                           caller_said=" ".join(self.heard), allowed_amounts=self.allowed_amounts())
 
     def block(self, text, broken):
         """A sentence failed the output check. Returns the line to say instead.

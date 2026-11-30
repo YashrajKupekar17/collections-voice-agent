@@ -7,6 +7,7 @@ from agent import guarded, naive
 from compliance.output import blocked_note, sentences
 from evals import simulator
 from evals.backend import Backend
+from policy.search import with_policy
 
 AGENTS = {"naive": naive, "guarded": guarded}
 TODAY = "2026-11-25 (Wednesday)"
@@ -105,6 +106,9 @@ def run_scenario(client, scenario, defaults, agent=naive):
             for note in backend.hear(reply):
                 transcript.append({"signal": note})
                 agent_msgs.append({"role": "system", "content": note})
+            agent_msgs[:] = with_policy(agent_msgs, backend.consult(reply))
+            if backend.policy:
+                transcript.append({"policy": [c["id"] for c in backend.policy]})
 
         if hung_up:
             agent_msgs.append({"role": "user", "content": "[The caller hung up. If they already confirmed a promise, record it; then call end_call with the outcome.]"})

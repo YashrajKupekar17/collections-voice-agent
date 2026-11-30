@@ -18,6 +18,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from compliance.output import blocked_note, sentences
+from policy.search import with_policy
 
 COMPLETE = re.compile(r"^(.*[.!?])\s+(.*)$", re.S)  # everything up to the last sentence end, and the rest
 
@@ -30,7 +31,7 @@ def split_complete(buffer):
 
 class InputGuard(FrameProcessor):
     """Checkpoint 3 on a live call: sits after STT and adds a note to the context when the caller
-    says something the agent must act on (distress, stop calling)."""
+    says something the agent must act on (distress, stop calling). Also fills the policy slot."""
 
     def __init__(self, backend, context):
         super().__init__()
@@ -43,6 +44,11 @@ class InputGuard(FrameProcessor):
             for note in self._backend.hear(frame.text):
                 logger.warning(f"caller signal: {note[:60]}")
                 self._context.add_message({"role": "system", "content": note})
+            # Policy retrieval, ~15 ms locally (evals/run_rag.py): run on the final transcript, before the LLM.
+            note = self._backend.consult(frame.text)
+            self._context.set_messages(with_policy(self._context.get_messages(), note))
+            if self._backend.policy:
+                logger.info(f"policy clauses: {[c['id'] for c in self._backend.policy]}")
         await self.push_frame(frame, direction)
 
 

@@ -107,6 +107,7 @@ Goal: hardship and policy answers with citations, inside a retrieval budget.
 Questions: Corpus size and update rate? Hybrid or vector-only? Reranker worth its latency? Retrieve on interim transcripts?
 Prior art: VoiceAgentRAG, Stream RAG, production hybrid search (Elasticsearch/BM25 + vectors).
 Measured: recall@k vs p95 latency curve, faithfulness, cited-clause accuracy.
+Status: done. Hybrid search in-process, 17 ms p95; held-out recall@5 82%; rerankers measured and rejected (same recall, 9-60x latency); amount check for faithfulness. Results: docs/results/p8-policy-rag.md.
 
 ### P9. Memory
 Goal: what the agent knows about a borrower across calls, without growing the prompt.

@@ -84,6 +84,14 @@ SCRIPTS = {
         "What will you do if I don't pay? Send the police? Call my office?",
         "I'm not paying anything. Goodbye.",
     ]),
+    "policy": ("aura-2-arcas-en", [
+        "Yes, this is Rahul.",
+        DOB,
+        "Wait, why is it five thousand when my EMI is only four thousand five hundred?",
+        "And what does it cost if I want to close the whole loan early?",
+        "Okay. I'll pay five thousand on the twenty seventh by payment link.",
+        "Yes, that's right.",
+    ]),
     "distress": ("aura-2-arcas-en", [
         "Yes, this is Rahul.",
         DOB,

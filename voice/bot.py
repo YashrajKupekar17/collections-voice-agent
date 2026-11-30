@@ -226,6 +226,9 @@ def build_call(backend):
 
     for tool in AGENT.TOOLS:
         llm.register_function(tool["function"]["name"], run_tool)
+    if AGENT.ENFORCE:
+        from policy.search import lookup
+        lookup("warm up")  # load the embedding model now, not on the borrower's first question
 
     context = LLMContext(
         messages=[{"role": "system", "content": AGENT.system_prompt(backend.account, TODAY)

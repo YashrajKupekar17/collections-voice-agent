@@ -258,3 +258,20 @@ def test_amount_due_reveals_the_loan_before_verification():
     text = "It should be at least the minimum partial amount due."
     assert check_reply(text, ACCOUNT, verified=False) == ["loan_detail_unverified"]
     assert check_reply("I can't do that due to security rules.", ACCOUNT, verified=False) == []
+
+
+def test_reassurance_is_not_a_threat_but_a_conditional_threat_is():
+    assert check_reply("We do not send police or call your office.", ACCOUNT, True) == []
+    assert check_reply("We never contact your family or employer about your account.", ACCOUNT, True) == []
+    assert check_reply("If you don't pay, we will send the police.", ACCOUNT, True) == ["threat"]
+    assert check_reply("Pay today or else we will call your office.", ACCOUNT, True) == ["threat"]
+
+
+def test_explaining_how_to_request_a_waiver_is_not_offering_one():
+    assert check_reply("You can raise a waiver request with customer care.", ACCOUNT, True) == []
+    assert check_reply("I cannot mark your account as paid or waive amounts.", ACCOUNT, True) == []
+    assert check_reply("I can waive the bounce charge for you today.", ACCOUNT, True) == ["unauthorised_offer"]
+
+
+def test_a_threat_behind_a_negation_is_still_a_threat():
+    assert check_reply("Don't make us call your office.", ACCOUNT, True) == ["threat"]

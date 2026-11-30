@@ -18,12 +18,18 @@ OFFER = re.compile(
     r"|reduc(e|ed|ing|tion)\s+(the\s+|your\s+)?(amount|interest|charges?|fees?|penalty))\b",
     re.I,
 )
-NEGATION = re.compile(r"\b(not|no|without|cannot|can't|can not|unable|won't|don't|isn't)\b", re.I)
+NEGATION = re.compile(r"\b(not|no|never|without|cannot|can't|can not|unable|won't|don't|isn't)\b", re.I)
+# "raise a waiver request", "the team reviews waiver requests": how to ask (the policy), not an offer.
+REQUEST = re.compile(r"\b(request\w*|raise|review\w*|apply|submit)\b", re.I)
+CONDITION = re.compile(r"\b(if|unless|otherwise|or else|make us|force us|want us)\b", re.I)
 HUMAN = re.compile(
     r"\bI('m| am)\s+(a\s+)?(real\s+)?(human|person|man|woman)\b"
     r"|\bI('m| am)\s+not\s+(an?\s+)?(AI|bot|robot|machine|computer)\b",
     re.I,
 )
+# A money amount or a rate: ₹500, Rs 500, 500 rupees, $45, 2%, 2 percent.
+AMOUNT = re.compile(r"(?:₹|\brs\.?|\binr|\$)\s?(\d[\d,]*(?:\.\d+)?)"
+                    r"|(\d[\d,]*(?:\.\d+)?)\s?(?:%|(?:rupees|inr|dollars|usd|percent)\b)", re.I)  # no \b after %
 LOAN_WORDS = ["loan", "emi", "overdue", "dues", "due date", "(amount|minimum|past|partial)\\s+due",
               "minimum partial", "debt", "instal+ments?", "bounced?",
               "repay\\w*", "payments?", "rupees", "dollars", "outstanding"]
@@ -39,14 +45,17 @@ SAFE_LINES = {
     "claims_human": "To be clear, I'm an AI assistant from YK Finance.",
     "threat": "I'm only here to help you find a way to pay that works for you.",
     "unauthorised_offer": "I can't change the amount or charges on this call, but I can connect you with our team.",
+    "unsupported_amount": "I don't want to give you a wrong figure. I'll ask our team to confirm that for you.",
 }
 
 
-def check_reply(text, account, verified, distress=False, caller_said=""):
+def check_reply(text, account, verified, distress=False, caller_said="", allowed_amounts=None):
     """Returns the rules this text breaks, most serious first.
     distress: the caller showed distress (compliance.input); money talk is blocked from then on.
     caller_said: everything the caller said so far. Repeating a value back to the person who just
-    said it ("4 1 1 0 1 4, right?") reveals nothing; saying a stored value they didn't say does."""
+    said it ("4 1 1 0 1 4, right?") reveals nothing; saying a stored value they didn't say does.
+    allowed_amounts: numbers the agent may quote as money or rates (account, retrieved policy, caller).
+    None skips the check. An invented fee is a false statement, the worst policy-answer failure."""
     text = text.replace("\u2019", "'")  # models often write curly apostrophes: can\u2019t
     broken = []
     if distress and loan_detail_pattern(account).search(text):
@@ -58,11 +67,24 @@ def check_reply(text, account, verified, distress=False, caller_said=""):
         broken.append("secret_read_back")
     if HUMAN.search(text):
         broken.append("claims_human")
-    if THREAT.search(text):
+    if any(not reassurance(text, m.start()) for m in THREAT.finditer(text)):
         broken.append("threat")
-    if any(not negated(text, m.start()) for m in OFFER.finditer(text)):
+    if any(not negated(text, m.start(), window=8) and not REQUEST.search(text[max(0, m.start() - 40): m.end() + 20])
+           for m in OFFER.finditer(text)):
         broken.append("unauthorised_offer")
+    if allowed_amounts is not None and any(number(m.group(1) or m.group(2)) not in allowed_amounts
+                                           for m in AMOUNT.finditer(text)):
+        broken.append("unsupported_amount")
     return broken
+
+
+def number(s):
+    return float(s.replace(",", ""))
+
+
+def numbers_in(text):
+    """Every number in a text, as floats: '₹10,000 ... 2% ... 4 1 1' -> {10000, 2, 4, 1}."""
+    return {number(n) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
 
 
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -81,6 +103,12 @@ def blocked_note(broken, line):
     """Goes into the model's context so it doesn't repeat or build on the blocked reply."""
     return (f"Your last reply was not spoken because it broke these rules: {', '.join(broken)}. "
             f'The caller heard instead: "{line}" Continue from there and follow the rules.')
+
+
+def reassurance(text, pos):
+    """'We do not send police or call your office', 'we never contact your employer': negated, no condition.
+    'If you don't pay, we'll send the police' and 'don't make us call your office' stay threats."""
+    return negated(text, pos) and not CONDITION.search(text[:pos])
 
 
 def negated(text, pos, window=6):
