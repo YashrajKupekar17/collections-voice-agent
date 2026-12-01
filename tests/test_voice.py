@@ -1,6 +1,7 @@
 import pytest
 
-from voice.bot import MIN_INTERRUPT_WORDS, turn_strategies
+from compliance.output import check_reply
+from voice.bot import FILLER, FILLERS, MIN_INTERRUPT_WORDS, demo_account, filler, turn_strategies
 from voice.latency_report import percentile
 
 
@@ -24,6 +25,18 @@ def test_flux_mode_keeps_flux_stop_strategy():
 def test_unknown_mode_is_rejected():
     with pytest.raises(ValueError):
         turn_strategies("nope")
+
+
+def test_filler_says_noted_only_when_the_promise_was_recorded():
+    assert filler(["create_promise"], {"status": "recorded"}) == FILLERS["recorded"]
+    assert filler(["create_promise"], {"status": "refused", "reason": "too late"}) == FILLER
+    assert filler(["verify_identity"], {"verified": False}) == FILLERS["verify_identity"]
+    assert filler(["escalate"], {"status": "ok"}) == FILLER
+
+
+@pytest.mark.parametrize("line", [FILLER, *FILLERS.values()])
+def test_fillers_pass_the_reply_check_before_verification(line):
+    assert check_reply(line, demo_account(), verified=False) == []
 
 
 # --- Reply guard (checkpoint 5 on a live call) ---
@@ -106,3 +119,62 @@ def test_input_guard_replaces_the_policy_slot_each_turn():
     assert "fees-bounce" in context.get_messages()[-1]["content"]
     asyncio.run(run_test(InputGuard(backend, context), frames_to_send=frames[1:]))  # a stopped processor can't restart
     assert not any("fees-bounce" in str(m.get("content")) for m in context.get_messages())
+
+
+# --- Filler slot: the filler goes out when the model starts its reply, not before ---
+
+def test_filler_slot_speaks_once_when_the_model_starts_replying():
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    from voice.bot import FillerSlot
+
+    slot = FillerSlot()
+    slot.text = "One moment."
+    reply = [LLMFullResponseStartFrame(), LLMTextFrame("Hi."), LLMFullResponseEndFrame()]
+    down, _ = asyncio.run(run_test(slot, frames_to_send=reply + reply))
+    spoken = [f for f in down if isinstance(f, TTSSpeakFrame)]
+    assert [f.text for f in spoken] == ["One moment."]           # once, then the slot is empty
+    assert isinstance(down[down.index(spoken[0]) + 1], LLMFullResponseStartFrame)  # before the reply
+    assert slot.text is None
+
+
+# --- Identity hold: wait longer only while the caller reads out their DOB or PIN ---
+
+def test_collecting_identity_only_after_the_agent_asked_and_before_verification():
+    b = Backend(demo_account(), enforce=True)
+    assert not b.collecting_identity()
+    b.said("Thank you, Rahul. Please tell me your date of birth and your PIN code.")
+    assert b.collecting_identity()
+    b.hear("Fifth May nineteen ninety two")   # still true while they answer
+    assert b.collecting_identity()
+    b.verified = True
+    assert not b.collecting_identity()
+
+
+def test_identity_hold_reports_after_the_hold_and_cancels_when_the_caller_goes_on(monkeypatch):
+    from voice import bot
+
+    reported = []
+
+    async def base_report(self, **kwargs):  # Pipecat's own report needs a running aggregator
+        reported.append(kwargs)
+
+    monkeypatch.setattr(bot.TurnAnalyzerUserTurnStopStrategy, "report_user_turn_stopped", base_report)
+    monkeypatch.setattr(bot, "IDENTITY_HOLD_SECS", 0.05)
+    collecting = [True]
+    hold = bot.IdentityHold.__new__(bot.IdentityHold)  # skip Smart Turn model loading
+    hold._collecting, hold._hold = (lambda: collecting[0]), None
+
+    async def scenario():
+        await hold.report_user_turn_stopped()
+        await hold._cancel_hold()              # the caller spoke again within the hold
+        await asyncio.sleep(0.1)
+        assert reported == []
+        await hold.report_user_turn_stopped()
+        await asyncio.sleep(0.1)
+        assert len(reported) == 1              # reported once the hold ran out
+        collecting[0] = False
+        await hold.report_user_turn_stopped()
+        assert len(reported) == 2              # not collecting identity: reported at once
+
+    asyncio.run(scenario())

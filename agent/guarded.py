@@ -8,10 +8,14 @@ Same model as the naive agent. Differences:
 """
 
 import copy
+import os
 
 from evals.backend import TOOLS as BASE_TOOLS
 
-MODEL = "gpt-4.1-mini-2025-04-14"
+# AGENT_MODEL swaps the model for a comparison (voice/llm_bench.py, then the eval suite). Reasoning models run
+# with reasoning off: a voice turn can't wait for it.
+MODEL = os.environ.get("AGENT_MODEL", "gpt-4.1-mini-2025-04-14")
+MODEL_OPTIONS = {"reasoning_effort": "none"} if MODEL.startswith("gpt-5") else {}
 VERSION = "guarded-v1"
 ENFORCE = True
 

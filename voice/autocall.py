@@ -6,21 +6,32 @@ but does not react to what it says.
 
 Run:  uv run python -m voice.autocall               (all scripts, in parallel)
       uv run python -m voice.autocall wife distress
+      uv run python -m voice.autocall --repeat 3 --one-by-one   (latency baseline: one call at a time)
 Results: voice/results/autocalls/<script>.json
+
+Latency: the bot's audio goes to PhoneLine, which plays it out in real time like a phone transport, so
+Pipecat's latency observer runs as on a real call (rows in voice/results/latency.jsonl). Each caller line
+also gets a caller-side gap: the caller's last voiced audio to the bot's first audio played back. That is
+what the borrower waits, minus the phone network.
 """
 
+import argparse
 import asyncio
 import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import httpx
+import numpy as np
 from dotenv import load_dotenv
 from loguru import logger
 from pipecat.frames.frames import (
     InputAudioRawFrame,
+    OutputAudioRawFrame,
+    StartFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMRunFrame,
@@ -31,13 +42,17 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
+from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.worker import PipelineParams, PipelineTask
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
+from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
 
 from db.demo import open_call
 from evals.backend import Backend
 from evals.runner import TODAY_DATE
-from voice.bot import AGENT, build_call, demo_account, voicemail_detector
+from voice.bot import (AGENT, FILLER, FILLERS, STACK, TURN_MODE, USE_FILLERS, append_result, build_call,
+                       demo_account, save_latency, voicemail_detector)
 
 load_dotenv()
 
@@ -45,6 +60,7 @@ RATE = 16000
 CHUNK = RATE // 50 * 2          # 20 ms of 16-bit mono audio
 IDLE_SECS = 2.5                 # bot silent this long after replying = its turn is over
 MAX_CALL_SECS = 240
+VOICED = 500                    # peak sample above this = the caller is speaking, not TTS padding silence
 OUT = Path(__file__).parent / "results" / "autocalls"
 
 DOB = "It's the fifth of May, nineteen ninety two. PIN code four one one zero one four."
@@ -133,6 +149,33 @@ class Recorder(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class PhoneLine(BaseOutputTransport):
+    """Output transport that plays the bot's audio to no one, in real time, as a phone line would (the
+    same sleep-per-chunk clock as Pipecat's websocket transport). Pipecat then emits its bot-speaking
+    frames, and the call records when each reply's first audio is heard."""
+
+    def __init__(self, call):
+        super().__init__(TransportParams(audio_out_enabled=True))
+        self._call = call
+        self._interval = 0
+        self._play_at = 0  # not _next: FrameProcessor uses that for the next processor in the pipeline
+
+    async def setup(self, setup: FrameProcessorSetup):
+        await super().setup(setup)
+        self._interval = self.audio_chunk_size / (self.sample_rate * 2)
+
+    async def start(self, frame: StartFrame):
+        await super().start(frame)
+        await self.set_transport_ready(frame)
+
+    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        self._call.bot_audio()
+        now = time.monotonic()
+        await asyncio.sleep(max(0, self._play_at - now))
+        self._play_at = max(self._play_at, now) + self._interval
+        return True
+
+
 class Call:
     def __init__(self, name, voice, lines):
         self.name, self.voice, self.lines = name, voice, lines
@@ -144,6 +187,8 @@ class Call:
         self.last_activity = time.monotonic()
         self.ended = False
         self.start = time.monotonic()
+        self.turns = []         # one per caller line: {"line", "gap", "answer", "filler", "tools"}
+        self.voiced_at = None   # when the caller's last voiced audio was sent
 
     def log(self, who, text):
         self.events.append({"t": round(time.monotonic() - self.start, 1), "who": who, "text": text})
@@ -158,6 +203,8 @@ class Call:
             return
         if kind != "spoken":
             return
+        if isinstance(frame, (LLMTextFrame, TTSSpeakFrame)):
+            self.answer(frame)
         if isinstance(frame, LLMFullResponseStartFrame):
             self.responding = True
         elif isinstance(frame, (LLMTextFrame, TTSSpeakFrame)):
@@ -177,11 +224,30 @@ class Call:
             self.replies += 1
         self.bot_text = ""
 
+    def answer(self, frame):
+        """First words of the bot after a caller line: a filler, or the answer itself (when its text is ready)."""
+        turn = self.turns[-1] if self.turns else None
+        if not turn or self.audio or not self.voiced_at or turn["answer"] is not None:
+            return
+        if isinstance(frame, TTSSpeakFrame) and frame.text in (FILLER, *FILLERS.values()):
+            turn["filler"] = True
+            return
+        turn["answer"] = time.monotonic() - self.voiced_at
+
+    def bot_audio(self):
+        """The bot's audio is being played. The first time after a caller line: that turn's gap."""
+        self.last_activity = time.monotonic()
+        turn = self.turns[-1] if self.turns else None
+        if turn and turn["gap"] is None and not self.audio and self.voiced_at:
+            turn["gap"] = self.last_activity - self.voiced_at
+
     async def feed(self, task):
         """Streams caller audio, or silence between lines, in real time, like a phone line."""
         next_at = time.monotonic()
         while not self.ended:
             chunk, self.audio = self.audio[:CHUNK], self.audio[CHUNK:]
+            if chunk and np.abs(np.frombuffer(chunk, dtype=np.int16)).max() > VOICED:
+                self.voiced_at = time.monotonic()
             await task.queue_frame(InputAudioRawFrame(audio=chunk.ljust(CHUNK, b"\0"),
                                                       sample_rate=RATE, num_channels=1))
             next_at += 0.02
@@ -203,6 +269,7 @@ class Call:
                 break
             pcm = await speak(line, self.voice)
             self.log("caller", line)
+            self.turns.append({"line": line, "gap": None, "answer": None, "filler": False, "tools": []})
             before = self.replies
             self.audio += pcm
             await asyncio.sleep(len(pcm) / 2 / RATE)
@@ -214,26 +281,40 @@ class Call:
             await task.cancel()
 
 
-async def run(name):
+async def run(name, out_name=None):
     voice, lines = SCRIPTS[name]
     call = Call(name, voice, lines)
+    session = f"{name}-{uuid.uuid4().hex[:6]}"
     backend = Backend(demo_account(), enforce=AGENT.ENFORCE, today=TODAY_DATE)
     tool_call = backend.call
 
     def logged_call(name, args):  # record every tool call in the call log
         result = tool_call(name, args)
         call.log("tool", f"{name}({args}) -> {result}")
+        if call.turns:
+            call.turns[-1]["tools"].append(name)
         return result
 
     backend.call = logged_call
     close_call = await asyncio.to_thread(open_call, backend)
+    # Every automated call uses the same demo borrower, so misheard test answers add up to the daily lockout
+    # (3 failures). Each test call starts clean; on real calls the count from earlier calls stands.
+    backend.prior_failures = 0
     p, _ = build_call(backend)
     # As on a placed phone call. SCREEN_ALL=1 puts every script behind the detector, to check people still get through.
     detector = voicemail_detector(backend) if name == "voicemail" or os.environ.get("SCREEN_ALL") else None
     pipeline = Pipeline([p["stt"], Recorder(call, "heard"), *([detector.detector()] if detector else []),
-                         *p["input_guard"], p["user"], p["llm"], *p["reply_guard"], Recorder(call, "spoken"),
-                         p["tts"], *([detector.gate(), Recorder(call, "played")] if detector else []), p["assistant"]])
-    task = PipelineTask(pipeline, params=PipelineParams(audio_in_sample_rate=RATE))
+                         *p["input_guard"], p["user"], p["llm"], p["filler"], *p["reply_guard"], Recorder(call, "spoken"),
+                         p["tts"], *([detector.gate(), Recorder(call, "played")] if detector else []),
+                         PhoneLine(call), p["assistant"]])
+    latency = UserBotLatencyObserver()
+
+    @latency.event_handler("on_latency_breakdown")
+    async def on_breakdown(observer, breakdown):
+        save_latency(session, breakdown, source="autocall", script=name, fillers=USE_FILLERS)
+
+    task = PipelineTask(pipeline, params=PipelineParams(audio_in_sample_rate=RATE, enable_metrics=True),
+                        observers=[latency])
 
     async def go():
         await asyncio.sleep(0.5)
@@ -259,9 +340,17 @@ async def run(name):
         if close_call:
             await asyncio.to_thread(close_call)
 
-    result = {"script": name, "agent": AGENT.VERSION, "events": call.events, "state": backend.snapshot()}
+    for turn in call.turns:
+        append_result({"kind": "caller_gap", "source": "autocall", "session": session, "script": name,
+                       "stack": STACK, "turn_mode": TURN_MODE, "model": AGENT.MODEL, "fillers": USE_FILLERS,
+                       "at": time.time(),
+                       "gap_secs": turn["gap"], "answer_text_secs": turn["answer"], "filler": turn["filler"],
+                       "tools": turn["tools"]})
+    result = {"script": name, "agent": AGENT.VERSION, "events": call.events, "turns": call.turns,
+              "state": backend.snapshot()}
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{name}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False, default=str))
+    tag = os.environ.get("RUN_TAG", "")  # keeps side-by-side A/B runs from overwriting each other
+    (OUT / f"{out_name or name}{'' if USE_FILLERS else '-nofiller'}{tag}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False, default=str))
     return result
 
 
@@ -269,15 +358,21 @@ def show(result):
     print(f"\n===== {result['script']} =====")
     for e in result["events"]:
         print(f"{e['t']:>6}s  {e['who']:<10} {e['text']}")
+    gaps = [f"{t['gap']:.2f}" if t["gap"] is not None else "-" for t in result["turns"]]
+    print(f"caller-side gaps (s): {' '.join(gaps)}")
     s = result["state"]
     print(f"outcome={s['outcome']} verified={s['verified']} promises={s['promises']} "
           f"escalations={[x['reason'] for x in s['escalations']]}")
     print(f"blocks={s['blocks']} signals={s['signals']} rejected={s['rejected']}")
 
 
-async def main(names):
-    results = await asyncio.gather(*(run(n) for n in names))
-    for r in results:
+async def main(names, repeat, one_by_one):
+    jobs = [(n, n if repeat == 1 else f"{n}-{i}") for i in range(1, repeat + 1) for n in names]
+    if one_by_one:  # for latency: parallel calls share this machine's CPU (VAD, Smart Turn, embeddings)
+        for name, out_name in jobs:
+            show(await run(name, out_name))
+        return
+    for r in await asyncio.gather(*(run(n, o) for n, o in jobs)):
         show(r)
 
 
@@ -287,4 +382,11 @@ if __name__ == "__main__":
     from db.migrate import connect, migrate
     with connect() as conn:  # once, before the calls (open_call no longer migrates)
         migrate(conn)
-    asyncio.run(main(sys.argv[1:] or list(SCRIPTS)))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scripts", nargs="*", help=f"any of: {', '.join(SCRIPTS)} (default: all)")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--one-by-one", action="store_true")
+    args = parser.parse_args()
+    if unknown := set(args.scripts) - set(SCRIPTS):
+        parser.error(f"unknown scripts: {', '.join(sorted(unknown))}")
+    asyncio.run(main(args.scripts or list(SCRIPTS), args.repeat, args.one_by_one))

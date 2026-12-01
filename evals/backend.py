@@ -179,6 +179,9 @@ def read_back(promise, account):
     return f"So that's {' and '.join(parts)}, {METHOD_WORDS.get(promise['method'], promise['method'])}. Is that right?"
 
 
+ASKS_FOR_IDENTITY = re.compile(r"date of birth|\bbirth\b|\bPIN\b|\bZIP\b|postal", re.IGNORECASE)
+
+
 @dataclass
 class Backend:
     """enforce=False is the naive agent: tools accept anything.
@@ -391,7 +394,10 @@ class Backend:
 
     def end_call(self, outcome, notes="", callback_at=None):
         if self.enforce:
-            distress = "distress" in self.signals
+            if outcome == "DISTRESS" and not any(e["reason"] == "distress" for e in self.escalations):
+                # The model chose DISTRESS but skipped escalate: a person must still follow up.
+                self.escalate("distress", f"Raised by code: the call ended as DISTRESS without an escalation. {notes}")
+            distress = "distress" in self.signals or outcome == "DISTRESS"
             closing = DISTRESS_CLOSING[self.account.get("jurisdiction", "IN")] if distress else GOODBYE
             self.closing = self.with_callback(closing)
         self.outcome = outcome
@@ -476,6 +482,14 @@ class Backend:
         if not self.closing:
             return self.turns
         return self.turns + [{"speaker": "agent", "text": self.closing}]
+
+    def collecting_identity(self):
+        """The agent's last words asked for the date of birth or PIN/ZIP and the caller isn't verified yet: they
+        are about to read out digits, often with pauses (voice/bot.py IdentityHold waits longer for them)."""
+        if self.verified or self.ended:
+            return False
+        last = next((t["text"] for t in reversed(self.turns) if t["speaker"] == "agent"), "")
+        return bool(ASKS_FOR_IDENTITY.search(last))
 
     def said(self, text):
         """Agent words the borrower heard: checked sentences and lines code speaks."""

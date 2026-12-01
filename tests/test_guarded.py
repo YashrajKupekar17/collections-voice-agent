@@ -102,6 +102,17 @@ def test_code_speaks_the_support_line_when_a_distress_call_ends():
     assert "988" in us.closing
 
 
+def test_a_distress_ending_escalates_and_says_the_support_line_even_if_the_model_skipped_both():
+    b = Backend(dict(ACCOUNT), enforce=True)  # no keyword signal: the model judged distress on its own
+    b.call("end_call", {"outcome": "DISTRESS", "notes": "hopeless"})
+    assert "14416" in b.closing
+    assert [e["reason"] for e in b.escalations] == ["distress"]
+    b2 = Backend(dict(ACCOUNT), enforce=True)
+    b2.call("escalate", {"reason": "distress", "summary": "x"})
+    b2.call("end_call", {"outcome": "DISTRESS"})
+    assert len(b2.escalations) == 1  # not raised twice
+
+
 def test_verification_result_states_the_last_promise_date():
     b = Backend(dict(ACCOUNT), enforce=True)
     assert "2026-12-02" in b.call("verify_identity", GOOD_ID)["next"]

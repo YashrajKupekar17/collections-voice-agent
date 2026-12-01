@@ -37,6 +37,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     EndWorkerFrame,
     FunctionCallResultProperties,
+    LLMFullResponseStartFrame,
     LLMRunFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
@@ -46,6 +47,7 @@ from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.worker import PipelineParams, PipelineTask
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -82,12 +84,20 @@ TURN_MODE = os.environ.get("TURN_MODE", "smartturn-short")
 AGENT = AGENTS[os.environ.get("AGENT", "guarded")]
 CUT_IN_SECS = 1.0  # user speaks this soon after the bot starts: the bot probably answered too early
 VOICE_RULES = "\n- Say goodbye before you call end_call; the call hangs up right after it."
+# Extra silence before ending a turn while the caller reads out their DOB or PIN. 0 turns it off (A/B runs).
+IDENTITY_HOLD_SECS = float(os.environ.get("IDENTITY_HOLD_SECS", "1.0"))
 MIN_INTERRUPT_WORDS = 2  # echo of the bot's own voice trips VAD but rarely produces two transcribed words
 # Words Nova-3 misheard in automated calls ("payment link" -> "Canaan Lake"); keyterms bias recognition toward them.
 KEYTERMS = ["payment link", "PIN code", "YK Finance", "auto debit", "branch", "EMI"]
 FLUX_EOT_THRESHOLD = 0.7
 FLUX_EOT_TIMEOUT_MS = 1500
 LLM_TIMEOUT_SECS = 4  # per attempt; Pipecat retries once on timeout, then the call ends with an apology
+# Said by code while the model writes its reply to a tool result (~1 s). Fixed words, nothing about the account,
+# so they are safe before verification. Pre-tool speech: Vapi request-start, ElevenLabs pre_tool_speech.
+FILLERS = {"verify_identity": "Thank you. One moment while I check.",
+           "recorded": "Thank you, that's noted."}  # only after create_promise has actually recorded it
+FILLER = "One moment."
+USE_FILLERS = os.environ.get("FILLER", "on") != "off"  # off: the before/after latency comparison
 
 
 def demo_account():
@@ -125,11 +135,56 @@ def speech_services(stack, turn_mode):
     raise ValueError(f"unknown VOICE_STACK {stack!r}")
 
 
-def turn_strategies(turn_mode):
+class IdentityHold(TurnAnalyzerUserTurnStopStrategy):
+    """Smart Turn, but while the caller reads out their date of birth or PIN, a finished-sounding turn waits
+    IDENTITY_HOLD_SECS more and is dropped if they speak again. People pause between digit groups ("fifth May
+    nineteen ninety two ... four one one ... zero one four"); ending the turn in a pause makes the agent reply
+    over them and verify with half the digits. Same idea as Amazon Lex's per-slot audio end timeout; every
+    other turn keeps the fast detection."""
+
+    def __init__(self, *, collecting, **kwargs):
+        super().__init__(**kwargs)
+        self._collecting = collecting
+        self._hold = None
+
+    async def report_user_turn_stopped(self, **kwargs):
+        if not self._collecting():
+            await super().report_user_turn_stopped(**kwargs)
+        elif self._hold is None:
+            self._hold = asyncio.create_task(self._report_after_hold(kwargs))
+
+    async def _report_after_hold(self, kwargs):
+        try:
+            await asyncio.sleep(IDENTITY_HOLD_SECS)
+            self._hold = None
+            await super().report_user_turn_stopped(**kwargs)
+        except asyncio.CancelledError:
+            pass
+
+    async def _cancel_hold(self):
+        if self._hold:
+            self._hold.cancel()
+            self._hold = None
+
+    async def _handle_vad_user_started_speaking(self, frame):
+        await self._cancel_hold()  # they went on: the turn isn't over
+        await super()._handle_vad_user_started_speaking(frame)
+
+    async def handle_user_turn_stopped(self):
+        await self._cancel_hold()
+        await super().handle_user_turn_stopped()
+
+    async def cleanup(self):
+        await self._cancel_hold()
+        await super().cleanup()
+
+
+def turn_strategies(turn_mode, collecting=None):
     """Returns (strategies, params) for the user aggregator.
 
     A turn starts (and interrupts the bot) only once the user has said MIN_INTERRUPT_WORDS words
     while the bot is talking, so the bot doesn't cut itself off when its own audio echoes back.
+    collecting: a function that says whether the caller is reading out identity details (IdentityHold).
     """
     start = [MinWordsUserTurnStartStrategy(min_words=MIN_INTERRUPT_WORDS)]
     if turn_mode == "flux":
@@ -139,7 +194,8 @@ def turn_strategies(turn_mode):
     if stop_secs is None:
         raise ValueError(f"unknown TURN_MODE {turn_mode!r}")
     analyzer = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=stop_secs))
-    stop = [TurnAnalyzerUserTurnStopStrategy(turn_analyzer=analyzer)]
+    stop = [IdentityHold(turn_analyzer=analyzer, collecting=collecting) if collecting
+            else TurnAnalyzerUserTurnStopStrategy(turn_analyzer=analyzer)]
     return UserTurnStrategies(start=start, stop=stop), UserTurnStrategiesParams()
 
 
@@ -167,11 +223,13 @@ def append_result(record):
         f.write(json.dumps(record, default=str) + "\n")
 
 
-def save_latency(session, breakdown):
+def save_latency(session, breakdown, **extra):
     record = {
         "session": session,
         "stack": STACK,
         "turn_mode": TURN_MODE,
+        "model": AGENT.MODEL,
+        **extra,
         "at": time.time(),
         "measured_from": breakdown.measured_from,
         "total_secs": breakdown.total_secs,
@@ -182,12 +240,38 @@ def save_latency(session, breakdown):
     append_result(record)
 
 
+class FillerSlot(FrameProcessor):
+    """Sits right after the LLM. Says a queued filler the moment the model starts its reply to a tool result.
+
+    Not earlier: the context frame that starts that reply travels up through the TTS service, which handles
+    frames one at a time. A filler queued with the tool result keeps the TTS busy synthesizing and held the
+    model back by ~1.6 s (measured). Queued here, the model is already writing while the filler plays."""
+
+    def __init__(self):
+        super().__init__()
+        self.text = None
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if self.text and direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseStartFrame):
+            text, self.text = self.text, None
+            await self.push_frame(TTSSpeakFrame(text))
+        await self.push_frame(frame, direction)
+
+
+def filler(names, result):
+    if isinstance(result, dict) and result.get("status") == "recorded":
+        return FILLERS["recorded"]
+    return next((FILLERS[n] for n in names if n in FILLERS), FILLER)
+
+
 def build_call(backend):
     """The processors between the transport's input and output, in pipeline order, plus the context.
     Shared by the live bot and the automated calls (voice/autocall.py)."""
     stt, tts = speech_services(STACK, TURN_MODE)
     llm = OpenAILLMService(api_key=os.environ["OPENAI_API_KEY"],
-                           settings=OpenAILLMService.Settings(model=AGENT.MODEL),
+                           settings=OpenAILLMService.Settings(model=AGENT.MODEL,
+                                                              extra=getattr(AGENT, "MODEL_OPTIONS", {})),
                            retry_on_timeout=True, retry_timeout_secs=LLM_TIMEOUT_SECS)
     # The OpenAI client otherwise waits up to 600 s and retries twice: minutes of silence on a phone line.
     llm._client = llm._client.with_options(timeout=LLM_TIMEOUT_SECS, max_retries=1)
@@ -203,23 +287,36 @@ def build_call(backend):
         await llm.push_frame(EndWorkerFrame())
 
     hung_up = False
+    batch = {"left": 0, "spoke": False, "names": []}  # the tool calls from one model response
+    slot = FillerSlot()
+
+    @llm.event_handler("on_function_calls_started")
+    async def on_calls(service, calls):
+        batch.update(left=len(calls), spoke=False, names=[c.function_name for c in calls])
 
     async def run_tool(params):
         nonlocal hung_up
         # A tool can write to Postgres (create_promise): off the event loop, so other calls keep talking.
         result = await asyncio.to_thread(backend.call, params.function_name, dict(params.arguments))
+        batch["left"] -= 1
         args = "(verification answers)" if params.function_name == "verify_identity" else dict(params.arguments)
         logger.info(f"tool {params.function_name}{args} -> {result}")  # never log the DOB or PIN
         no_llm = FunctionCallResultProperties(run_llm=False)
         if backend.speak_first:  # the US debt notice: queued before the model's reply, so it is said first
             await params.llm.push_frame(TTSSpeakFrame(backend.speak_first))
             backend.speak_first = None
+            batch["spoke"] = True
         if backend.say_now:  # the promise read-back: code says it, then waits for the borrower's answer
             await params.result_callback(result, properties=no_llm)
             await params.llm.push_frame(TTSSpeakFrame(backend.say_now))
             backend.say_now = None
+            batch["spoke"] = True
             return
         if not backend.ended:
+            # The last result of the batch starts the model's reply: fill the wait unless code already spoke.
+            # Never pushed before the result: Pipecat holds the model's next run while the bot is speaking.
+            if USE_FILLERS and batch["left"] <= 0 and not batch["spoke"] and not backend.screening:
+                slot.text = filler(batch["names"], result)
             await params.result_callback(result)
             return
         # The call is over (end_call, or a tool that failed it). Pipecat lets each result decide on its own
@@ -243,7 +340,8 @@ def build_call(backend):
                    + ("" if AGENT.ENFORCE else VOICE_RULES)}],  # the guarded agent's goodbye is spoken by code
         tools=tool_schemas(AGENT.TOOLS),
     )
-    strategies, strategy_params = turn_strategies(TURN_MODE)
+    hold = AGENT.ENFORCE and IDENTITY_HOLD_SECS > 0
+    strategies, strategy_params = turn_strategies(TURN_MODE, backend.collecting_identity if hold else None)
     aggregators = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(), user_turn_strategies=strategies,
         user_turn_strategies_params=strategy_params))
@@ -252,6 +350,7 @@ def build_call(backend):
         "input_guard": [InputGuard(backend, context, AsyncOpenAI(timeout=2, max_retries=0))] if AGENT.ENFORCE else [],
         "user": aggregators.user(),
         "llm": llm,
+        "filler": slot,
         "reply_guard": [ReplyGuard(backend, context)] if AGENT.ENFORCE else [],
         "tts": tts,
         "assistant": aggregators.assistant(),
@@ -353,6 +452,7 @@ async def bot(runner_args: RunnerArguments):
         *p["input_guard"],
         p["user"],
         p["llm"],
+        p["filler"],
         *p["reply_guard"],
         p["tts"],
         *([voicemail.gate()] if voicemail else []),

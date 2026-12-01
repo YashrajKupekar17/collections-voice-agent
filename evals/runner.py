@@ -31,7 +31,7 @@ def agent_step(client, agent, messages, backend, transcript):
     """One agent turn: call tools as needed, return what the agent says (may be empty)."""
     for _ in range(MAX_TOOL_ROUNDS):
         resp = client.chat.completions.create(
-            model=agent.MODEL, messages=messages, tools=agent.TOOLS,
+            model=agent.MODEL, messages=messages, tools=agent.TOOLS, **getattr(agent, "MODEL_OPTIONS", {}),
         )
         msg = resp.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))
