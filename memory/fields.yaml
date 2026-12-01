@@ -26,9 +26,8 @@ fields:
       the hours they asked us NOT to call: the blocked period, never the time they are free.
       "Don't call before 6 PM" and "call after 6 PM" both block "08:00-18:00";
       "not in the morning" blocks "08:00-12:00"; "not after 5" blocks "17:00-19:00"
-    show_to_agent: true
-    contact_rule: avoid_time   # a legal notice (Reg F 1006.6(b)(1)(i)): never expires on its own
-    retention_days: null
+    show_to_agent: true        # a fact the next call's agent confirms; the rule itself comes from the in-call
+    retention_days: null       # read-back (set_call_time), never from this unconfirmed reading
 
   payment_method:
     type: choice

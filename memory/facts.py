@@ -147,8 +147,9 @@ def save_facts(conn, borrower_id, attempt_id, kept, said_at):
         if rule:
             # The dial check reads contact rules (compliance/dial.py). One rule of this kind from calls at a
             # time: the borrower's latest words replace the earlier ones.
-            conn.execute("DELETE FROM compliance.contact_rule "
-                         "WHERE borrower_id = %s AND kind = %s AND set_by LIKE 'call:%%'", (borrower_id, rule))
+            conn.execute("UPDATE compliance.contact_rule SET superseded_at = %s WHERE borrower_id = %s "
+                         "AND kind = %s AND set_by LIKE 'call:%%' AND superseded_at IS NULL",
+                         (said_at, borrower_id, rule))
             conn.execute("INSERT INTO compliance.contact_rule (borrower_id, kind, value, set_by) "
                          "VALUES (%s, %s, %s, %s)",
                          (borrower_id, rule, Jsonb(fact["value"]), f"call:{attempt_id}"))

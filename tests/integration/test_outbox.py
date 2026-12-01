@@ -20,6 +20,7 @@ def promise_with_sms_job(conn):
     b, _, case = make_case(conn)
     conn.execute("INSERT INTO contact_point (borrower_id, phone) VALUES (%s, '+919800000001')", (b,))
     conn.commit()
+    conn.autocommit = True  # as the worker's connection is (db.migrate.connect)
     return save_promise(conn, case, make_attempt(conn, b, case), INSTALMENTS, "link")[0]
 
 
@@ -47,14 +48,14 @@ def test_crash_after_sending_repeats_the_sms_with_the_same_link(conn):
 
     with pytest.raises(Crash):
         worker.run_once(conn, {"payment_link_sms": send_then_crash}, NOW)
-    conn.rollback()  # the dead process's transaction never commits
-    assert job_state(conn) == ("pending", 0)
+    assert job_state(conn) == ("running", 1)        # claimed, and its worker died
+    assert worker.run_once(conn, {"payment_link_sms": send}, NOW) == 0  # still leased to the dead worker
 
-    worker.run_once(conn, {"payment_link_sms": send}, NOW)  # the restarted worker
+    worker.run_once(conn, {"payment_link_sms": send}, NOW + worker.LEASE + timedelta(seconds=1))  # lease over
     assert len(sms.sent) == 2                       # at-least-once: Rahul got the SMS twice
     assert sms.sent[0][1] == sms.sent[1][1]         # ...with the same link
     assert len(gateway.links) == 1                  # one link exists, so he can't pay twice
-    assert job_state(conn) == ("done", 1)
+    assert job_state(conn) == ("done", 2)
 
 
 def test_provider_outage_is_retried_later_with_backoff(conn):
@@ -70,9 +71,21 @@ def test_provider_outage_is_retried_later_with_backoff(conn):
     assert job_state(conn) == ("done", 2) and len(sms.sent) == 1
 
 
-def test_job_is_dead_after_max_tries(conn):
+def test_a_job_is_retried_for_72_hours_then_dead_and_can_be_requeued(conn):
     promise_with_sms_job(conn)
     handlers = {"payment_link_sms": worker.payment_link_sms(FakeGateway(), FakeSMS(fail_times=99))}
-    for i in range(worker.MAX_TRIES):
-        worker.run_once(conn, handlers, NOW + timedelta(days=i))
-    assert job_state(conn) == ("dead", worker.MAX_TRIES)
+    for hours in (0, 24, 48):  # an outage of two days loses nothing
+        worker.run_once(conn, handlers, NOW + timedelta(hours=hours))
+        assert job_state(conn)[0] == "pending"
+    worker.run_once(conn, handlers, NOW + timedelta(hours=73))
+    assert job_state(conn) == ("dead", 4)
+    job_id = conn.execute("SELECT id FROM outbox").fetchone()[0]
+    assert worker.requeue(conn, job_id) == 1 and job_state(conn)[0] == "pending"
+
+
+def test_a_replaced_promise_gets_no_sms(conn):
+    promise_with_sms_job(conn)
+    conn.execute("UPDATE promise SET status = 'replaced'")
+    sms = FakeSMS()
+    worker.run_once(conn, {"payment_link_sms": worker.payment_link_sms(FakeGateway(), sms)}, NOW)
+    assert sms.sent == [] and job_state(conn) == ("done", 1)

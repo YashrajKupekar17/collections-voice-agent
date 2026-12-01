@@ -24,6 +24,15 @@ STOPWORDS = set("a an the is are am i my me we our you your it to of in on for a
                 "what how when why which this that be with by at as from have has was so not".split())
 
 
+def corpus_version(corpus=CORPUS):
+    """A hash of the policy text: stored with every call, and checked against policy/corpus.lock in CI so a
+    changed policy can't ship without the retrieval eval being rerun."""
+    import hashlib
+
+    text = "".join(p.read_text() for p in sorted(corpus.glob("*.md")))
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def load_clauses(corpus=CORPUS):
     """One clause per '## <id> <title>' heading in the Markdown files.
     An 'Asked as:' line lists how borrowers ask about it. It is searched, never shown to the model:
@@ -94,7 +103,8 @@ class PolicySearch:
             scores = list(self.reranker.rerank(query, [self.texts[i] for i in pool]))
             fused = [pool[j] for j in np.argsort(scores)[::-1]] + fused[RERANK_POOL:]
         t2 = time.perf_counter()
-        timing = {"embed_ms": (t1 - t0) * 1000, "search_ms": (t2 - t1) * 1000, "top_similarity": float(similarity.max())}
+        timing = {"embed_ms": (t1 - t0) * 1000, "search_ms": (t2 - t1) * 1000, "top_similarity": float(similarity.max()),
+                  "top_bm25": float(lexical.max())}
         if similarity.max() < min_similarity:
             return [], timing
         return [{**self.clauses[i], "similarity": float(similarity[i])} for i in fused[:k]], timing

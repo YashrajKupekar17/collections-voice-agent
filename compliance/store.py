@@ -15,8 +15,8 @@ def loan_attempts(conn, loan_id, since):
 
 
 def contact_rules(conn, borrower_id):
-    rows = conn.execute("SELECT kind, value FROM compliance.contact_rule WHERE borrower_id = %s",
-                        (borrower_id,)).fetchall()
+    rows = conn.execute("SELECT kind, value FROM compliance.contact_rule WHERE borrower_id = %s "
+                        "AND superseded_at IS NULL", (borrower_id,)).fetchall()
     return [{"kind": r[0], "value": r[1]} for r in rows]
 
 

@@ -14,8 +14,8 @@ from temporalio.client import Client
 from db.demo import demo_case
 from db.migrate import connect, migrate
 from journey.activities import close_case
+from journey.reconcile import start_journey
 from journey.worker import TEMPORAL
-from journey.workflow import QUEUE, CaseWorkflow
 from voice.bot import demo_account
 
 
@@ -33,7 +33,7 @@ def fresh_demo_case():
 async def main():
     case = int(sys.argv[1]) if len(sys.argv) > 1 else fresh_demo_case()
     client = await Client.connect(TEMPORAL)
-    await client.start_workflow(CaseWorkflow.run, case, id=f"case-{case}", task_queue=QUEUE)
+    await start_journey(client, case)  # if this never runs (a crash), journey.reconcile starts it
     print(f"journey started for case {case}: http://localhost:8080/namespaces/default/workflows/case-{case}")
 
 

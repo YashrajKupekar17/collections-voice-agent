@@ -7,6 +7,7 @@ never connected (busy, no answer, failed).
 
 import os
 import time
+from datetime import timedelta
 
 from twilio.rest import Client
 
@@ -15,8 +16,11 @@ from db.store import finish_attempt
 NOT_CONNECTED = {"busy": "BUSY", "no-answer": "NO_ANSWER", "failed": "CALL_FAILED", "canceled": "CALL_FAILED"}
 POLL_SECS = 1
 STATUS_EVERY = 3          # ask Twilio every few polls, not every second (API rate limits)
-BOT_GRACE_SECS = 15       # call completed but no outcome from the bot after this long: DROPPED
-MAX_CALL_SECS = 20 * 60
+BOT_GRACE_SECS = 15       # call completed and the bot never joined: DROPPED after this long
+BOT_REPORT_SECS = 60      # the bot joined: it writes the outcome at hang-up (bounded by its 2 s DB timeouts)
+MAX_CALL_SECS = 13 * 60    # Twilio hangs up here; ring + call + report wait stay under the activity's 15 minutes
+RING_SECS = 30
+RECORDING_RETENTION = timedelta(days=180)  # RBI expects recovery calls recorded; kept 6 months, then deleted
 
 
 class TwilioPhone:
@@ -32,9 +36,12 @@ class TwilioPhone:
             "WHERE c.id = %s ORDER BY cp.id LIMIT 1", (case_id,)).fetchone()[0]
         twiml = (f'<Response><Connect><Stream url="wss://{self.host}/ws">'
                  f'<Parameter name="attempt_id" value="{attempt_id}"/></Stream></Connect></Response>')
-        call = self.client.calls.create(to=phone, from_=self.from_number, twiml=twiml)
+        # Recorded from the start, each side on its own channel (the opening line says the call is recorded).
+        call = self.client.calls.create(to=phone, from_=self.from_number, twiml=twiml, timeout=RING_SECS,
+                                        time_limit=MAX_CALL_SECS, record=True, recording_channels="dual")
         with conn.transaction():
-            conn.execute("UPDATE attempt SET provider_call_id = %s WHERE id = %s", (call.sid, attempt_id))
+            conn.execute("UPDATE attempt SET provider_call_id = %s, recording_key = %s WHERE id = %s",
+                         (call.sid, f"twilio:{call.sid}", attempt_id))
         self.wait_for_end(conn, attempt_id, call.sid, heartbeat)
 
     def lookup(self, conn, attempt_id, heartbeat=lambda: None):
@@ -47,7 +54,7 @@ class TwilioPhone:
 
     def wait_for_end(self, conn, attempt_id, sid, heartbeat):
         started, completed_at, n = time.monotonic(), None, 0
-        while time.monotonic() - started < MAX_CALL_SECS:
+        while time.monotonic() - started < RING_SECS + MAX_CALL_SECS + BOT_REPORT_SECS:  # 14:30, under 15:00
             heartbeat()
             status, outcome = conn.execute("SELECT status, outcome FROM attempt WHERE id = %s",
                                            (attempt_id,)).fetchone()
@@ -60,10 +67,23 @@ class TwilioPhone:
                     return NOT_CONNECTED[twilio_status]
                 if twilio_status == "completed" and completed_at is None:
                     completed_at = time.monotonic()
-            if completed_at and time.monotonic() - completed_at > BOT_GRACE_SECS:
+            grace = BOT_REPORT_SECS if status == "IN_CALL" else BOT_GRACE_SECS
+            if completed_at and time.monotonic() - completed_at > grace:
                 finish_attempt(conn, attempt_id, "DROPPED", only_if_open=True)  # bot never reported
                 return "DROPPED"
             n += 1
             time.sleep(POLL_SECS)
         finish_attempt(conn, attempt_id, "CALL_FAILED", only_if_open=True)
         return "CALL_FAILED"
+
+
+def delete_old_recordings(client, conn, now):
+    """Deletes Twilio recordings past retention and clears their keys. Returns how many calls were cleared."""
+    rows = conn.execute("SELECT id, provider_call_id FROM attempt WHERE recording_key LIKE 'twilio:%%' "
+                        "AND started_at < %s", (now - RECORDING_RETENTION,)).fetchall()
+    for attempt_id, sid in rows:
+        for recording in client.recordings.list(call_sid=sid):
+            recording.delete()
+        with conn.transaction():
+            conn.execute("UPDATE attempt SET recording_key = NULL WHERE id = %s", (attempt_id,))
+    return len(rows)

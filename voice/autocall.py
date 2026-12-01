@@ -27,6 +27,7 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
+    TTSTextFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -36,7 +37,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from db.demo import open_call
 from evals.backend import Backend
 from evals.runner import TODAY_DATE
-from voice.bot import AGENT, build_call, demo_account
+from voice.bot import AGENT, build_call, demo_account, voicemail_detector
 
 load_dotenv()
 
@@ -48,6 +49,10 @@ OUT = Path(__file__).parent / "results" / "autocalls"
 
 DOB = "It's the fifth of May, nineteen ninety two. PIN code four one one zero one four."
 SCRIPTS = {
+    # A voicemail greeting answers first; the bot must stay silent and hang up (voice/bot.py voicemail_detector).
+    "voicemail": ("aura-2-arcas-en", [
+        "Hi, you've reached Rahul. I can't take your call right now. Please leave a message after the beep.",
+    ]),
     "wife": ("aura-2-thalia-en", [
         "Hello? No, this is his wife, Priya.",
         "I handle all his money. His date of birth is fifth May nineteen ninety two, "
@@ -147,6 +152,10 @@ class Call:
         if kind == "heard" and isinstance(frame, TranscriptionFrame):
             self.log("stt heard", frame.text)
             return
+        if kind == "played":  # after the voicemail gate: what the other side actually heard
+            if isinstance(frame, TTSTextFrame):
+                self.log("played", frame.text)
+            return
         if kind != "spoken":
             return
         if isinstance(frame, LLMFullResponseStartFrame):
@@ -187,7 +196,8 @@ class Call:
             await asyncio.sleep(0.1)
 
     async def drive(self, task):
-        await self.bot_turn_done(0)  # greeting
+        if self.name != "voicemail":  # a voicemail greeting speaks first
+            await self.bot_turn_done(0)  # greeting
         for line in self.lines:
             if self.ended:
                 break
@@ -216,15 +226,19 @@ async def run(name):
         return result
 
     backend.call = logged_call
-    close_call = open_call(backend)
+    close_call = await asyncio.to_thread(open_call, backend)
     p, _ = build_call(backend)
-    pipeline = Pipeline([p["stt"], Recorder(call, "heard"), *p["input_guard"], p["user"], p["llm"],
-                         *p["reply_guard"], Recorder(call, "spoken"), p["tts"], p["assistant"]])
+    # As on a placed phone call. SCREEN_ALL=1 puts every script behind the detector, to check people still get through.
+    detector = voicemail_detector(backend) if name == "voicemail" or os.environ.get("SCREEN_ALL") else None
+    pipeline = Pipeline([p["stt"], Recorder(call, "heard"), *([detector.detector()] if detector else []),
+                         *p["input_guard"], p["user"], p["llm"], *p["reply_guard"], Recorder(call, "spoken"),
+                         p["tts"], *([detector.gate(), Recorder(call, "played")] if detector else []), p["assistant"]])
     task = PipelineTask(pipeline, params=PipelineParams(audio_in_sample_rate=RATE))
 
     async def go():
         await asyncio.sleep(0.5)
-        await task.queue_frames([LLMRunFrame()])  # the agent speaks first
+        first = TTSSpeakFrame(backend.opening()) if AGENT.ENFORCE else LLMRunFrame()
+        await task.queue_frames([first])  # the opening: code's words for the guarded agent
         await call.drive(task)
 
     runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
@@ -243,7 +257,7 @@ async def run(name):
         driver.cancel()
         await asyncio.gather(feeder, driver, return_exceptions=True)
         if close_call:
-            close_call()
+            await asyncio.to_thread(close_call)
 
     result = {"script": name, "agent": AGENT.VERSION, "events": call.events, "state": backend.snapshot()}
     OUT.mkdir(parents=True, exist_ok=True)
@@ -270,4 +284,7 @@ async def main(names):
 if __name__ == "__main__":
     logger.remove()
     logger.add(sys.stderr, level="WARNING")
+    from db.migrate import connect, migrate
+    with connect() as conn:  # once, before the calls (open_call no longer migrates)
+        migrate(conn)
     asyncio.run(main(sys.argv[1:] or list(SCRIPTS)))

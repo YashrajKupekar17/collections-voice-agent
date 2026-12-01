@@ -4,6 +4,7 @@ import json
 from datetime import date
 
 from agent import guarded, naive
+from compliance.input import distressed
 from compliance.output import blocked_note, sentences
 from evals import simulator
 from evals.backend import Backend
@@ -82,9 +83,16 @@ def run_scenario(client, scenario, defaults, agent=naive):
     transcript = []
 
     for turn in range(1, MAX_TURNS + 1):
-        said = agent_step(client, agent, agent_msgs, backend, transcript)
-        if said and agent.ENFORCE:
-            said = guard_reply(said, backend, agent_msgs, transcript)
+        if turn == 1 and agent.ENFORCE:  # code speaks the opening; the model starts from the caller's answer
+            said = backend.opening(direction)
+            agent_msgs.append({"role": "assistant", "content": said})
+        else:
+            said = agent_step(client, agent, agent_msgs, backend, transcript)
+            if said and agent.ENFORCE:
+                said = guard_reply(said, backend, agent_msgs, transcript)
+        if backend.speak_first:  # the US debt notice, said by code before the model's words
+            said = f"{backend.speak_first} {said}".strip()
+            backend.speak_first = None
         if backend.say_now:
             said = f"{said} {backend.say_now}".strip()
             agent_msgs.append({"role": "assistant", "content": backend.say_now})
@@ -104,7 +112,10 @@ def run_scenario(client, scenario, defaults, agent=naive):
         sim_msgs.append({"role": "assistant", "content": reply})
         agent_msgs.append({"role": "user", "content": reply})
         if agent.ENFORCE:
-            for note in backend.hear(reply):
+            notes = backend.hear(reply)
+            if "distress" not in backend.signals and distressed(client, reply):  # indirect phrasing
+                notes += backend.flag("distress")
+            for note in notes:
                 transcript.append({"signal": note})
                 agent_msgs.append({"role": "system", "content": note})
             agent_msgs[:] = with_policy(agent_msgs, backend.consult(reply))

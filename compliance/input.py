@@ -13,8 +13,11 @@ SIGNALS = {
         r"|mar ja(un|ana|unga)|jeena nahi)\b",
         re.I,
     ),
+    # "Don't call me before 6" limits the hours; it isn't a request to stop (that is set_call_time). Only clear
+    # time words are excluded: when unsure, it counts as a stop, the safe side.
     "stop_contact": re.compile(
-        r"\b(stop calling|don'?t call( me)?( again)?|do not call|never call|remove my number"
+        r"\b(stop calling|(don'?t|do not) call( me)?( again)?(?!\s+(me\s+)?(before|after|between|until|till|in the|"
+        r"during|today|tomorrow|right now|now)\b)|never call|remove my number"
         r"|cease (all )?(contact|communication))\b",
         re.I,
     ),
@@ -37,6 +40,30 @@ DISTRESS_CLOSING = {
     "US": "I'm really sorry you're going through this. Someone from our team will reach out to you. "
           "If you need to talk to someone now, you can call or text 988, any time. Take care.",
 }
+
+
+# Indirect distress ("I don't see a way out anymore") has no fixed words. OpenAI's moderation model scores
+# self-harm, as the input guardrail in OpenAI's guardrails library does; it runs beside the regex, which stays
+# the fast path. 0.1 catches 4 of 5 indirect phrasings in our check with no false positive on loan talk
+# ("this EMI is killing me lol"); a false alarm fails safe (care instead of money talk).
+MODERATION_MODEL = "omni-moderation-latest"
+SELF_HARM_SCORE = 0.1
+
+
+def self_harm_score(result):
+    scores = result.category_scores
+    return max(scores.self_harm, scores.self_harm_intent)
+
+
+def distressed(client, text):
+    """The moderation model's view of one caller turn (sync client: evals)."""
+    return self_harm_score(client.moderations.create(model=MODERATION_MODEL, input=text).results[0]) >= SELF_HARM_SCORE
+
+
+async def distressed_async(client, text):
+    """Same, for the voice bot's event loop (AsyncOpenAI)."""
+    result = await client.moderations.create(model=MODERATION_MODEL, input=text)
+    return self_harm_score(result.results[0]) >= SELF_HARM_SCORE
 
 
 def check_input(text):

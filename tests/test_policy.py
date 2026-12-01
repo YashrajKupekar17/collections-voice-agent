@@ -60,3 +60,15 @@ def test_no_policy_clauses_before_verification():
     b = Backend(dict(ACCOUNT), enforce=True)
     b.hear("What is the bounce charge?")
     assert b.consult("What is the bounce charge?") is None and b.policy == []
+
+
+def test_a_changed_policy_needs_the_retrieval_eval_rerun():
+    import json
+    from pathlib import Path
+
+    from policy.search import corpus_version
+
+    lock = json.loads((Path(__file__).parent.parent / "policy" / "corpus.lock").read_text())
+    assert corpus_version() == lock["corpus"], (
+        "The policy corpus changed. Rerun `uv run python -m evals.run_rag`, check recall on the held-out sets, "
+        "and write the new hash and results to policy/corpus.lock.")

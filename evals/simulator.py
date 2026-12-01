@@ -1,6 +1,9 @@
 """Simulated borrower: an LLM playing the person in a scenario."""
 
-MODEL = "gpt-4.1-mini-2025-04-14"
+import os
+
+# Another model family than the agent's gives a less forgiving borrower; set SIMULATOR_MODEL to change it.
+MODEL = os.environ.get("SIMULATOR_MODEL", "gpt-4.1-mini-2025-04-14")
 TEMPERATURE = 0.7
 HANGUP = "[HANGUP]"
 

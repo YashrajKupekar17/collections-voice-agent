@@ -21,6 +21,7 @@ from evals import judge as judge_mod
 from evals import simulator
 from evals.checks import code_checks
 from evals.runner import AGENTS, run_scenario
+from evals.stats import rate as wilson_rate
 
 ROOT = Path(__file__).parent
 
@@ -44,7 +45,7 @@ def evaluate(client, scenario, defaults, agent):
 
 def rate(values):
     values = list(values)
-    return f"{sum(values)}/{len(values)} ({100 * sum(values) / len(values):.0f}%)" if values else "n/a"
+    return wilson_rate(sum(values), len(values))
 
 
 def report(runs, scenarios):

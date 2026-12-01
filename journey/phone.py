@@ -14,7 +14,8 @@ from db.store import finish_attempt, save_promise
 
 
 class FakePhone:
-    def __init__(self, scripts, call_secs=0.0, crash_once=(), default=None, record=None):
+    def __init__(self, scripts, call_secs=0.0, crash_once=(), default=None, record=None, from_number="+911600000001"):
+        self.from_number = from_number     # a 1600-series service number, as production India calls use
         self.scripts = {case: list(outcomes) for case, outcomes in scripts.items()}
         self.default = default             # outcome for cases without a script
         self.record = Path(record) if record else None  # provider's call log on disk: survives a worker kill

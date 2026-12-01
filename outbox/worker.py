@@ -8,7 +8,9 @@ loses the SMS on a crash, which is worse.
 Run:  uv run python -m outbox.worker
 """
 
+import os
 import random
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -16,7 +18,8 @@ from loguru import logger
 
 from outbox.providers import DuplicateReference
 
-MAX_TRIES = 5
+DEADLINE = timedelta(hours=72)  # retried this long, like Stripe's webhook retries (up to 3 days), then dead
+LEASE = timedelta(minutes=5)     # a claimed job is someone's for this long; then a dead worker's job is taken back
 BASE_DELAY_SECS = 30
 MAX_DELAY_SECS = 3600
 POLL_SECS = 2
@@ -30,33 +33,51 @@ def retry_delay(tries):
     return timedelta(seconds=random.uniform(0, min(BASE_DELAY_SECS * 2 ** tries, MAX_DELAY_SECS)))
 
 
+def claim(conn, now):
+    """Takes the next due job, or one whose worker died (lease expired), and commits the claim. SKIP LOCKED:
+    a second worker takes the next job instead of waiting for this one."""
+    with conn.transaction():
+        return conn.execute(
+            "UPDATE outbox SET status = 'running', locked_until = %s, tries = tries + 1 WHERE id = ("
+            "  SELECT id FROM outbox WHERE (status = 'pending' AND next_try_at <= %s)"
+            "     OR (status = 'running' AND locked_until < %s)"
+            "  ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) "
+            "RETURNING id, idempotency_key, kind, payload, tries, created_at", (now + LEASE, now, now)).fetchone()
+
+
 def run_once(conn, handlers, now=None):
-    """Runs every job that is due, one transaction per job. Returns how many ran."""
+    """Runs every job that is due. Returns how many ran. conn must be in autocommit mode (db.migrate.connect).
+
+    Per job: claim and commit; run the handler and mark the job done in one transaction (a handler's own
+    database writes commit with "done", so they happen once); on failure, back off and retry until the job is
+    DEADLINE old, then mark it dead and alert. A provider outage of hours loses nothing."""
     now = now or datetime.now(timezone.utc)
     ran = 0
-    while True:
-        with conn.transaction():
-            # SKIP LOCKED: a second worker takes the next job instead of waiting for this one.
-            job = conn.execute(
-                "SELECT id, idempotency_key, kind, payload, tries FROM outbox "
-                "WHERE status = 'pending' AND next_try_at <= %s ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
-                (now,)).fetchone()
-            if job is None:
-                return ran
-            job_id, key, kind, payload, tries = job
-            try:
-                with conn.transaction():  # savepoint: a failed handler query doesn't abort the job update
-                    handlers[kind](conn, payload)
-            except Exception as e:
-                tries += 1
-                dead = tries >= MAX_TRIES
-                conn.execute("UPDATE outbox SET tries = %s, status = %s, next_try_at = %s WHERE id = %s",
-                             (tries, "dead" if dead else "pending", now + retry_delay(tries), job_id))
-                log = logger.error if dead else logger.warning
-                log(f"outbox job {key} failed (try {tries}/{MAX_TRIES}): {e}")
+    while job := claim(conn, now):
+        job_id, key, kind, payload, tries, created_at = job
+        try:
+            with conn.transaction():
+                handlers[kind](conn, payload)
+                conn.execute("UPDATE outbox SET status = 'done', locked_until = NULL WHERE id = %s", (job_id,))
+        except Exception as e:
+            dead = now - created_at >= DEADLINE
+            with conn.transaction():
+                conn.execute("UPDATE outbox SET status = %s, next_try_at = %s, locked_until = NULL WHERE id = %s",
+                             ("dead" if dead else "pending", now + retry_delay(tries), job_id))
+            if dead:
+                logger.error(f"ALERT outbox job {key} is dead after {tries} tries: {e}. Requeue: "
+                             f"uv run python -m outbox.worker requeue {job_id}")
             else:
-                conn.execute("UPDATE outbox SET status = 'done', tries = tries + 1 WHERE id = %s", (job_id,))
-            ran += 1
+                logger.warning(f"outbox job {key} failed (try {tries}), retrying: {e}")
+        ran += 1
+    return ran
+
+
+def requeue(conn, job_id):
+    """Puts a dead job back in the queue, after the cause is fixed."""
+    with conn.transaction():
+        return conn.execute("UPDATE outbox SET status = 'pending', next_try_at = now() WHERE id = %s "
+                            "AND status = 'dead'", (job_id,)).rowcount
 
 
 def payment_link_sms(gateway, sms):
@@ -65,6 +86,10 @@ def payment_link_sms(gateway, sms):
 
     def handle(conn, payload):
         promise_id = payload["promise_id"]
+        status = conn.execute("SELECT status FROM promise WHERE id = %s", (promise_id,)).fetchone()[0]
+        if status != "pending":  # replaced by a newer promise, or already paid: its link would be wrong
+            logger.info(f"promise {promise_id} is {status}; its payment link SMS is skipped")
+            return
         amount, jurisdiction, phone = conn.execute(
             "SELECT (p.instalments->0->>'amount')::numeric, b.jurisdiction, cp.phone "
             "FROM promise p JOIN collection_case c ON c.id = p.case_id JOIN loan l ON l.id = c.loan_id "
@@ -83,27 +108,38 @@ def payment_link_sms(gateway, sms):
 
 
 def main():
-    import psycopg
     from openai import OpenAI
 
-    from db.migrate import database_url
+    from db.migrate import connect
     from memory.extract import extract_memory, propose
+    from db.privacy import purge_transcripts
+    from journey.telephony import delete_old_recordings
     from memory.facts import purge
     from outbox.providers import FakeGateway, FakeSMS
 
     client = OpenAI(timeout=30, max_retries=1)  # a failed try is retried by the outbox with backoff
+    twilio = None
+    if os.environ.get("TWILIO_ACCOUNT_SID"):
+        from twilio.rest import Client
+        twilio = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
     handlers = {"payment_link_sms": payment_link_sms(FakeGateway(), FakeSMS()),
                 "extract_memory": extract_memory(lambda turns: propose(client, turns))}
     last_purge = 0
-    with psycopg.connect(database_url()) as conn:
+    if sys.argv[1:2] == ["requeue"]:
+        with connect() as conn:
+            print(f"requeued {requeue(conn, int(sys.argv[2]))} job")
+        return
+    with connect() as conn:
         logger.info("outbox worker started")
         while True:
             run_once(conn, handlers)
             if time.monotonic() - last_purge > PURGE_EVERY_SECS:
+                now = datetime.now(timezone.utc)
                 with conn.transaction():
-                    removed = purge(conn, datetime.now(timezone.utc))
-                if removed:
-                    logger.info(f"purged {removed} facts past retention")
+                    facts, transcripts = purge(conn, now), purge_transcripts(conn, now)
+                recordings = delete_old_recordings(twilio, conn, now) if twilio else 0
+                if facts or transcripts or recordings:
+                    logger.info(f"retention: removed {facts} facts, {transcripts} transcripts, {recordings} recordings")
                 last_purge = time.monotonic()
             time.sleep(POLL_SECS)
 

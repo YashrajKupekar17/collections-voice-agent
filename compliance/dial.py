@@ -3,10 +3,10 @@
 from datetime import time, timedelta
 from zoneinfo import ZoneInfo
 
-from compliance.rules import CONVERSATION_OUTCOMES, DIALABLE_STATES, RULES
+from compliance.rules import CONVERSATION_OUTCOMES, DIALABLE_STATES, rules_for
 
 
-def check_dial(loan, attempts, flags, now, consented=False):
+def check_dial(loan, attempts, flags, now, consented=False, caller_id=None):
     """Returns the rules a dial would break now.
 
     loan: jurisdiction, timezone, case_state, number_status, consent.
@@ -15,13 +15,14 @@ def check_dial(loan, attempts, flags, now, consented=False):
     now: aware datetime.
     consented: the borrower asked for this call (a callback). Frequency limits then don't apply
       (Reg F excludes calls the consumer agreed to in the last 7 days); the calling window still does.
+    caller_id: the number the call will come from, known at dial time. loan["test_number"]: the
+      destination is an allow-listed test phone.
     """
-    rules = RULES[loan["jurisdiction"]]
+    rules = rules_for(loan["jurisdiction"], loan.get("state"))
     local = now.astimezone(ZoneInfo(loan["timezone"]))
     broken = []
 
-    start, end = rules["window"]
-    if not time(start) <= local.time() < time(end):
+    if not in_window(rules, zones(loan), now):
         broken.append("outside_calling_window")
 
     for flag in flags:
@@ -38,6 +39,9 @@ def check_dial(loan, attempts, flags, now, consented=False):
         broken.append("bad_number")
     if rules.get("needs_consent") and not loan.get("consent"):
         broken.append("no_consent")
+    prefix = rules.get("caller_id_prefix")
+    if caller_id and prefix and not caller_id.startswith(prefix) and not loan.get("test_number"):
+        broken.append("caller_id_not_allowed")
 
     if not consented:
         broken += frequency(rules, local, attempts, now)
@@ -61,6 +65,17 @@ def frequency(rules, local, attempts, now):
                for a in attempts):
             broken.append("quiet_period_after_conversation")
     return broken
+
+
+def zones(loan):
+    """Every time zone the borrower may be in: the address's, and the phone area code's if different."""
+    return list(dict.fromkeys([loan["timezone"], loan.get("phone_timezone") or loan["timezone"]]))
+
+
+def in_window(rules, tzs, now):
+    """Inside the calling window in all the borrower's time zones (Reg F comment 6(b)(1)(i)-2)."""
+    start, end = rules["window"]
+    return all(time(start) <= now.astimezone(ZoneInfo(z)).time() < time(end) for z in tzs)
 
 
 def in_range(t, value):

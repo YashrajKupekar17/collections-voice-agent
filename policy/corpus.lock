@@ -1,0 +1,7 @@
+{
+ "corpus": "e47c44e86c3d",
+ "measured_on": "evals/rag_heldout2.yaml",
+ "recall_at_5": "67/74 (91%, 95% CI 82-95%)",
+ "gate": "dense >= 0.55",
+ "date": "2026-12-01"
+}

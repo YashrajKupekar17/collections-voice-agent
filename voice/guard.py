@@ -4,6 +4,7 @@ Sits between the LLM and TTS. TTS already waits for a full sentence before synth
 so checking per sentence adds no extra wait.
 """
 
+import asyncio
 import re
 
 from loguru import logger
@@ -17,6 +18,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from compliance.input import distressed_async
 from compliance.output import blocked_note, sentences
 from policy.search import with_policy
 
@@ -33,10 +35,11 @@ class InputGuard(FrameProcessor):
     """Checkpoint 3 on a live call: sits after STT and adds a note to the context when the caller
     says something the agent must act on (distress, stop calling). Also fills the policy slot."""
 
-    def __init__(self, backend, context):
+    def __init__(self, backend, context, moderation=None):
         super().__init__()
         self._backend = backend
         self._context = context
+        self._moderation = moderation  # AsyncOpenAI client: scores indirect distress beside the regex
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
@@ -44,12 +47,26 @@ class InputGuard(FrameProcessor):
             for note in self._backend.hear(frame.text):
                 logger.warning(f"caller signal: {note[:60]}")
                 self._context.add_message({"role": "system", "content": note})
+            if self._moderation and "distress" not in self._backend.signals:
+                # Not awaited: the reply isn't held for it (~200 ms). If it flags, the output check blocks money
+                # talk from that moment and the note reaches the model's next turn.
+                asyncio.create_task(self._moderate(frame.text))
             # Policy retrieval, ~15 ms locally (evals/run_rag.py): run on the final transcript, before the LLM.
             note = self._backend.consult(frame.text)
             self._context.set_messages(with_policy(self._context.get_messages(), note))
             if self._backend.policy:
                 logger.info(f"policy clauses: {[c['id'] for c in self._backend.policy]}")
         await self.push_frame(frame, direction)
+
+
+    async def _moderate(self, text):
+        try:
+            if await distressed_async(self._moderation, text):
+                for note in self._backend.flag("distress"):
+                    logger.warning("caller signal (moderation model): distress")
+                    self._context.add_message({"role": "system", "content": note})
+        except Exception as e:  # the regex still runs; a moderation outage must not break the call
+            logger.warning(f"moderation check failed: {e}")
 
 
 class ReplyGuard(FrameProcessor):

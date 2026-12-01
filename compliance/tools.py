@@ -1,8 +1,8 @@
 """Checkpoint 4: may the agent run this tool with these arguments?"""
 
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
-from compliance.rules import MAX_BROKEN_PROMISES, MAX_VERIFY_ATTEMPTS, PROMISE
+from compliance.rules import MAX_BROKEN_PROMISES, MAX_FAILURES, MAX_VERIFY_ATTEMPTS, PROMISE, RULES
 
 
 def check_tool(name, args, call, account, today):
@@ -13,12 +13,28 @@ def check_tool(name, args, call, account, today):
     today: date in the borrower's local time.
     """
     if name == "verify_identity":
+        if call.get("prior_failures", 0) + call["verify_attempts"] >= MAX_FAILURES:
+            return ["verify_locked"]  # too many failures across calls today: a person verifies the borrower
         return ["verify_attempts_used"] if call["verify_attempts"] >= MAX_VERIFY_ATTEMPTS else []
     if name == "create_promise":
         return check_promise(args, call, account, today)
+    if name == "set_call_time":
+        return check_call_time(args, call, account)
     if name == "end_call" and args.get("outcome") == "PTP" and not call.get("promises"):
         return ["ptp_not_recorded"]  # the outcome must match what was saved
     return []
+
+
+def check_call_time(args, call, account):
+    """Accepted before verification, like a stop request: fewer calls is the safe direction, and the read-back
+    ("we won't call you between 8 AM and 6 PM") says nothing about a loan."""
+    start, end = RULES[account.get("jurisdiction", "IN")]["window"]
+    try:
+        a, b = time.fromisoformat(args.get("avoid_from", "")), time.fromisoformat(args.get("avoid_to", ""))
+    except ValueError:
+        return ["bad_call_time"]
+    a, b = max(a, time(start)), min(b, time(end))  # clamped to the calling window, as the backend does
+    return [] if a < b else ["bad_call_time"]
 
 
 def check_promise(args, call, account, today):

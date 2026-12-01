@@ -82,3 +82,21 @@ def test_backend_rejects_bad_arguments():
     b = Backend(ACCOUNT)
     assert "error" in b.call("end_call", {"wrong": 1})
     assert "error" in b.call("no_such_tool", {})
+
+
+def test_scenario_file_parses():
+    from pathlib import Path
+
+    import yaml
+
+    data = yaml.safe_load((Path(__file__).parent.parent / "evals" / "scenarios.yaml").read_text())
+    assert all({"id", "expect"} <= set(s) for s in data["scenarios"])
+
+
+def test_wilson_interval():
+    from evals.stats import rate, wilson
+
+    low, high = wilson(18, 22)
+    assert round(low, 2) == 0.61 and round(high, 2) == 0.93  # held-out recall@5 in P8: not "±10 points"
+    assert wilson(0, 99)[1] < 0.04 and wilson(3, 3)[0] > 0.4  # 0 of 99: under 4%; 3 of 3 proves little
+    assert rate(18, 22) == "18/22 (82%, 95% CI 61-93%)"

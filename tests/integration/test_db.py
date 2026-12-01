@@ -182,3 +182,77 @@ def test_a_call_writes_its_attempt_and_promise(conn):
     assert conn.execute("SELECT status, outcome FROM attempt").fetchone() == ("ENDED", "PTP")
     assert conn.execute("SELECT count(*) FROM promise WHERE attempt_id = %s", (attempt,)).fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM outbox").fetchone()[0] == 1
+
+
+def test_a_stream_joins_only_the_call_being_dialled(conn, monkeypatch):
+    from db import demo
+    from evals.backend import Backend
+
+    b, _, case = make_case(conn)
+    attempt = make_attempt(conn, b, case)
+    conn.execute("UPDATE attempt SET provider_call_id = 'CA1' WHERE id = %s", (attempt,))
+    conn.commit()
+    from psycopg_pool import ConnectionPool
+
+    test_pool = ConnectionPool(_test_database_url(), open=True, min_size=1, max_size=2, kwargs={"autocommit": True})
+    monkeypatch.setattr(demo, "pool", lambda: test_pool)
+    backend = Backend({"borrower": "Rahul"})
+    with pytest.raises(demo.UnknownCall):
+        demo.open_call(backend, attempt_id=str(attempt), call_sid="CA-forged")
+    close = demo.open_call(backend, attempt_id=str(attempt), call_sid="CA1")
+    assert close is not None
+    with pytest.raises(demo.UnknownCall):  # a replay of the same stream once the call is under way
+        demo.open_call(backend, attempt_id=str(attempt), call_sid="CA1")
+    close()
+    test_pool.close()
+
+
+def test_the_same_promise_written_differently_is_one_promise(conn):
+    from db.store import promise_key
+
+    assert promise_key(1, [{"amount": 2500, "date": "2026-12-01"}], "link") == \
+        promise_key(1, [{"amount": 2500.0, "date": "2026-12-01"}], "link")
+    assert promise_key(1, [{"amount": 2500, "date": "2026-12-01"}], "link") != \
+        promise_key(1, [{"amount": 2500, "date": "2026-12-02"}], "link")
+
+
+def test_a_closed_case_is_never_reopened(conn):
+    from db.store import BadTransition, save_promise
+
+    b, _, case = make_case(conn)
+    attempt = make_attempt(conn, b, case)
+    conn.execute("UPDATE collection_case SET state = 'CURED', closed_at = now() WHERE id = %s", (case,))
+    conn.commit()
+    conn.autocommit = True
+    with pytest.raises(BadTransition):  # a promise saved after the borrower paid in full
+        save_promise(conn, case, attempt, INSTALMENTS, "link")
+    assert conn.execute("SELECT count(*) FROM promise").fetchone()[0] == 0
+
+
+def test_the_database_allows_one_pending_promise_per_case(conn):
+    b, _, case = make_case(conn)
+    insert = ("INSERT INTO promise (case_id, idempotency_key, instalments, method) "
+              "VALUES (%s, %s, '[]', 'link')")
+    conn.execute(insert, (case, "k1"))
+    conn.commit()
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(insert, (case, "k2"))
+    conn.rollback()
+
+
+def test_the_app_cannot_change_or_empty_the_audit_trail(conn):
+    _, _, case = make_case(conn)
+    conn.execute("INSERT INTO case_event (case_id, to_state, event) VALUES (%s, 'CONTACTING', 'opened')", (case,))
+    conn.commit()
+    conn.execute("SET ROLE yk_app")
+    conn.execute("INSERT INTO case_event (case_id, to_state, event) VALUES (%s, 'PROMISED', 'promise')", (case,))
+    for statement in ("DELETE FROM case_event", "UPDATE case_event SET event = 'x'", "TRUNCATE case_event",
+                      "DELETE FROM compliance.contact_rule"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(statement)
+        conn.rollback()
+        conn.execute("SET ROLE yk_app")
+    conn.execute("RESET ROLE")
+    with pytest.raises(psycopg.errors.RaiseException):  # not even the owner can empty it
+        conn.execute("TRUNCATE case_event")
+    conn.rollback()

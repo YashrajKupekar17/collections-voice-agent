@@ -20,15 +20,19 @@ from journey.workflow import DIAL_QUEUE, QUEUE, CaseWorkflow
 
 TEMPORAL = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
 DIAL_LIMIT = int(os.environ.get("DIAL_LIMIT", "50"))  # the smallest of provider channels and voice workers (D-019)
+# Calls per second the provider accepts (Twilio: 1 by default). Above it Twilio queues calls for up to 24 h,
+# so a queued call could ring outside the calling window. The Temporal server enforces this across all workers.
+DIAL_CPS = float(os.environ.get("DIAL_CPS", "1"))
 
 
-def workers(client, phone, db_url=None, dial_limit=DIAL_LIMIT):
+def workers(client, phone, db_url=None, dial_limit=DIAL_LIMIT, dial_cps=DIAL_CPS):
     acts = Activities(phone, db_url)
     steps = Worker(client, task_queue=QUEUE, workflows=[CaseWorkflow],
                    activities=[acts.gate, acts.check_promise, acts.finish_case],
                    activity_executor=ThreadPoolExecutor(20))
     dials = Worker(client, task_queue=DIAL_QUEUE, activities=[acts.dial],
-                   activity_executor=ThreadPoolExecutor(dial_limit), max_concurrent_activities=dial_limit)
+                   activity_executor=ThreadPoolExecutor(dial_limit), max_concurrent_activities=dial_limit,
+                   max_task_queue_activities_per_second=dial_cps)
     return steps, dials
 
 

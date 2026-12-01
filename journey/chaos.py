@@ -52,7 +52,7 @@ def seed(conn, n, zone):
 
 def start_worker(log, dial_limit):
     env = {**os.environ, "FAKE_OUTCOME": "STOP_CONTACT", "FAKE_CALL_SECS": str(CALL_SECS),
-           "FAKE_PROVIDER_LOG": str(log), "DIAL_LIMIT": str(dial_limit)}
+           "FAKE_PROVIDER_LOG": str(log), "DIAL_LIMIT": str(dial_limit), "DIAL_CPS": "50"}  # stand-in provider
     return subprocess.Popen([sys.executable, "-m", "journey.worker"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

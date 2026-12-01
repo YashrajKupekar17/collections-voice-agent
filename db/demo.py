@@ -1,12 +1,14 @@
 """The demo borrower in Postgres, so test calls write real rows (attempt, promise, outbox)."""
 
-import hashlib
 from datetime import datetime, timezone
 
 import psycopg
+from psycopg.types.json import Jsonb
 from loguru import logger
 
-from db.migrate import connect, migrate
+from db.migrate import pool
+from db.identity import recent_failures, secret_hash
+from db.privacy import redact
 from db.store import finish_call, save_promise, start_attempt
 from memory.facts import load_facts
 
@@ -15,19 +17,15 @@ import os
 DEMO_PHONE = "+910000000000"  # fake number, used unless MY_PHONE_NUMBER is set (real test calls)
 
 
-def sha(value):
-    return hashlib.sha256(str(value).encode()).hexdigest()
-
-
 def demo_case(conn, account):
     """Creates the demo borrower, loan and an open case if missing. Returns (case_id, borrower_id)."""
     with conn.transaction():
         borrower = conn.execute(
             "INSERT INTO borrower (lms_id, name, timezone, jurisdiction, dob_hash, postal_code_hash) "
-            "VALUES ('DEMO', %s, %s, %s, %s, %s) ON CONFLICT (lms_id) DO UPDATE SET name = EXCLUDED.name "
-            "RETURNING id",
-            (account["borrower"], account["timezone"], account["jurisdiction"], sha(account["dob"]),
-             sha(account["pincode"]))).fetchone()[0]
+            "VALUES ('DEMO', %s, %s, %s, %s, %s) ON CONFLICT (lms_id) DO UPDATE SET name = EXCLUDED.name, "
+            "dob_hash = EXCLUDED.dob_hash, postal_code_hash = EXCLUDED.postal_code_hash RETURNING id",
+            (account["borrower"], account["timezone"], account["jurisdiction"], secret_hash(account["dob"]),
+             secret_hash(account["pincode"]))).fetchone()[0]
         loan = conn.execute(
             "INSERT INTO loan (lms_id, borrower_id, emi, overdue_amount, dpd) VALUES (%s, %s, %s, %s, %s) "
             "ON CONFLICT (lms_id) DO UPDATE SET overdue_amount = EXCLUDED.overdue_amount RETURNING id",
@@ -44,36 +42,61 @@ def demo_case(conn, account):
     return case[0], borrower
 
 
-def open_call(backend, direction="outbound", attempt_id=None):
+class UnknownCall(Exception):
+    """A media stream that doesn't match a call we placed: never talk on it."""
+
+
+def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, versions=None):
     """Gives the call an attempt row and saves its promises to Postgres.
     attempt_id: the row a journey's dial already wrote (passed through Twilio); otherwise a new one is made.
     The agent's facts still come from the demo account: loading any borrower from the database comes later.
     Returns a function that writes the outcome at the end of the call, or None if Postgres is unreachable
-    (the call then runs in memory; a real dial would not happen at all, D-003)."""
+    (the call then runs in memory; a real dial would not happen at all, D-003).
+    Blocking: the voice bot runs this, the save and the close in a thread (asyncio.to_thread), never on its
+    event loop, so a slow database can't freeze the audio of other calls. Migrations run once at startup."""
     try:
-        # The voice bot calls Postgres from its event loop: timeouts keep a stall from freezing every call.
-        conn = connect()
-        migrate(conn)
-        if attempt_id:
-            attempt = int(attempt_id)
-            with conn.transaction():
-                case, borrower = conn.execute("UPDATE attempt SET status = 'IN_CALL' WHERE id = %s "
-                                              "RETURNING case_id, borrower_id", (attempt,)).fetchone()
-        else:
-            case, borrower = demo_case(conn, backend.account)
-            attempt = start_attempt(conn, case, borrower, direction)
-        # Read now, before anyone speaks; the model sees it only in the verify_identity result.
-        backend.memory = load_facts(conn, borrower, datetime.now(timezone.utc), for_agent=True)
+        with pool().connection() as conn:
+            if attempt_id:
+                attempt = int(attempt_id)
+                # Only a call still being dialled, and only by the call Twilio placed for it: a replayed or
+                # forged stream can't take over an attempt. Saving the SID also covers a crash before the dial did.
+                with conn.transaction():
+                    row = conn.execute(
+                        "UPDATE attempt SET status = 'IN_CALL', provider_call_id = %s WHERE id = %s "
+                        "AND status = 'DIALING' AND (provider_call_id IS NULL OR provider_call_id = %s) "
+                        "RETURNING case_id, borrower_id", (call_sid, attempt, call_sid)).fetchone()
+                if row is None:
+                    raise UnknownCall(f"attempt {attempt} is not a call being dialled by {call_sid}")
+                case, borrower = row
+            else:
+                case, borrower = demo_case(conn, backend.account)
+                attempt = start_attempt(conn, case, borrower, direction)
+            if versions:  # which agent, model, prompt, rules and policy corpus handled this call
+                with conn.transaction():
+                    conn.execute("UPDATE attempt SET versions = %s WHERE id = %s", (Jsonb(versions), attempt))
+            # The identity check runs against the stored answers, and failures count across calls.
+            dob_hash, postal_hash = conn.execute("SELECT dob_hash, postal_code_hash FROM borrower WHERE id = %s",
+                                                 (borrower,)).fetchone()
+            backend.identity = {"dob": dob_hash, "postal": postal_hash}
+            backend.prior_failures = recent_failures(conn, borrower)
+            # Read now, before anyone speaks; the model sees it only in the verify_identity result.
+            backend.memory = load_facts(conn, borrower, datetime.now(timezone.utc), for_agent=True)
     except psycopg.OperationalError as e:
         logger.warning(f"Postgres unreachable, this call is not saved: {e}")
         return None
-    backend.save = lambda instalments, method: save_promise(conn, case, attempt, instalments, method)
-    logger.info(f"call saved as attempt {attempt} on case {case}")
+
+    def save(instalments, method):
+        with pool().connection() as conn:
+            return save_promise(conn, case, attempt, instalments, method)
 
     def close():
-        try:
-            finish_call(conn, attempt, backend.outcome, backend.callback_at, backend.verified, backend.transcript())
-        finally:
-            conn.close()
+        with pool().connection() as conn:
+            finish_call(conn, attempt, backend.outcome, backend.callback_at, backend.verified,
+                        redact(backend.transcript(), backend.verified_at),
+                        stop_requested="stop_contact" in backend.signals, call_times=backend.call_times,
+                        verify_failures=backend.verify_attempts - int(backend.verified),
+                        retrievals=backend.retrievals)
 
+    backend.save = save
+    logger.info(f"call saved as attempt {attempt} on case {case}")
     return close

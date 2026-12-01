@@ -4,29 +4,72 @@ Temporal retries an activity that fails or times out, so each one is safe to run
 Times come from the workflow (`now`), never the clock here, so tests can skip days.
 """
 
-from datetime import datetime, time, timedelta
+import os
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from temporalio import activity
 
-from compliance.dial import check_dial
-from compliance.rules import RULES
+from compliance.dial import check_dial, in_window, zones
+from compliance.rules import rules_for
 from compliance.store import contact_rules, loan_attempts, record_decision
 from db.migrate import connect
 from db.store import finish_attempt, move_case
+
+POSTING_GRACE = timedelta(days=1)  # a payment made on the promised day can post the next day (client setting)
 
 # Gate results that never clear by waiting: stop the journey.
 FINAL = {"stop_contact", "voice_not_allowed", "case_not_dialable", "bad_number", "no_consent"}
 
 
+def test_numbers():
+    """Phones a non-production caller ID may ring (our own, for demos). Comma-separated in TEST_NUMBERS."""
+    return {n.strip() for n in os.environ.get("TEST_NUMBERS", "").split(",") if n.strip()}
+
+
 def case_facts(conn, case_id):
     row = conn.execute(
-        "SELECT b.id, b.jurisdiction, b.timezone, c.state, c.loan_id, l.overdue_amount, cp.status, cp.consent "
+        "SELECT b.id, b.jurisdiction, b.timezone, c.state, c.loan_id, l.overdue_amount, cp.status, "
+        "  coalesce((SELECT granted FROM compliance.consent k WHERE k.phone = cp.phone AND k.channel = 'voice' "
+        "            ORDER BY k.at DESC, k.id DESC LIMIT 1), cp.consent), "
+        "cp.phone, b.state, cp.timezone "
         "FROM collection_case c JOIN loan l ON l.id = c.loan_id JOIN borrower b ON b.id = l.borrower_id "
         "LEFT JOIN contact_point cp ON cp.borrower_id = b.id WHERE c.id = %s ORDER BY cp.id LIMIT 1",
         (case_id,)).fetchone()
-    keys = ["borrower_id", "jurisdiction", "timezone", "case_state", "loan_id", "overdue", "number_status", "consent"]
-    return dict(zip(keys, row))
+    keys = ["borrower_id", "jurisdiction", "timezone", "case_state", "loan_id", "overdue", "number_status", "consent",
+            "phone", "state", "phone_timezone"]
+    facts = dict(zip(keys, row))
+    facts["test_number"] = facts["phone"] in test_numbers()
+    return facts
+
+
+def callback_due(conn, loan_id, now):
+    """The borrower asked for this call: the last call on the loan ended CALLBACK_REQUESTED, its time has come,
+    and they asked within 7 days. Reg F 1006.14(b)(3)(i) leaves such calls out of the frequency limits."""
+    row = conn.execute(
+        "SELECT a.outcome, a.callback_at, a.ended_at FROM attempt a JOIN collection_case c ON c.id = a.case_id "
+        "WHERE c.loan_id = %s AND a.status = 'ENDED' ORDER BY a.started_at DESC LIMIT 1", (loan_id,)).fetchone()
+    if not row or row[0] != "CALLBACK_REQUESTED" or row[1] is None or row[2] is None:
+        return False
+    return row[1] - timedelta(minutes=15) <= now and now - row[2] < timedelta(days=7)
+
+
+def check_now(conn, case_id, now, caller_id=None):
+    """Checkpoint 1: the rules a dial at `now` would break, and everything the decision was based on, so it
+    can be replayed later to show why a call was or wasn't allowed (no phone number or other personal data)."""
+    loan = case_facts(conn, case_id)
+    attempts = loan_attempts(conn, loan["loan_id"], now - timedelta(days=7))
+    flags = contact_rules(conn, loan["borrower_id"])
+    consented = callback_due(conn, loan["loan_id"], now)
+    broken = check_dial(loan, attempts, flags, now, consented=consented, caller_id=caller_id)
+    inputs = {"case_id": case_id, "at": now.isoformat(), "caller_id": caller_id, "callback_consented": consented,
+              "loan": {k: loan[k] for k in ("jurisdiction", "state", "case_state", "number_status", "consent",
+                                            "test_number")},
+              "local_times": {z: now.astimezone(ZoneInfo(z)).isoformat() for z in zones(loan)},
+              "attempts_7_days": [{"at": a["started_at"].isoformat(), "outcome": a["outcome"]} for a in attempts],
+              "contact_rules": flags}
+    return loan, broken, inputs
 
 
 def next_dial_time(broken, loan, now):
@@ -34,14 +77,24 @@ def next_dial_time(broken, loan, now):
     if FINAL & set(broken):
         return None
     local = now.astimezone(ZoneInfo(loan["timezone"]))
-    start = time(RULES[loan["jurisdiction"]]["window"][0])
-    if "daily_attempt_limit" in broken or ("outside_calling_window" in broken and local.time() >= start):
-        return datetime.combine(local.date() + timedelta(days=1), start, tzinfo=local.tzinfo)  # tomorrow's window
+    rules = rules_for(loan["jurisdiction"], loan.get("state"))
+    if "daily_attempt_limit" in broken:
+        return next_window(rules, loan, datetime.combine(local.date() + timedelta(days=1), time(0), local.tzinfo))
     if "outside_calling_window" in broken:
-        return datetime.combine(local.date(), start, tzinfo=local.tzinfo)  # before 8 AM: today's window
+        return next_window(rules, loan, now)
     if "borrower_avoid_time" in broken:
         return now + timedelta(hours=1)
     return now + timedelta(days=1)  # weekly limit or quiet period: check again tomorrow
+
+
+def next_window(rules, loan, after):
+    """The first quarter hour from `after` that is inside the window in every zone the borrower may be in."""
+    t = after.replace(minute=after.minute - after.minute % 15, second=0, microsecond=0) + timedelta(minutes=15)
+    for _ in range(4 * 48):
+        if in_window(rules, zones(loan), t):
+            return t
+        t += timedelta(minutes=15)
+    raise ValueError(f"no calling window in 48 hours for zones {zones(loan)}")  # the zones never overlap
 
 
 class Activities:
@@ -54,12 +107,9 @@ class Activities:
         """Checkpoint 1 before every dial, logged to the compliance store."""
         now = datetime.fromisoformat(now)
         with connect(self.db_url) as conn:
-            loan = case_facts(conn, case_id)
-            attempts = loan_attempts(conn, loan["loan_id"], now - timedelta(days=7))
-            flags = contact_rules(conn, loan["borrower_id"])
-            broken = check_dial(loan, attempts, flags, now)
+            loan, broken, inputs = check_now(conn, case_id, now)
             with conn.transaction():
-                record_decision(conn, "dial", {"case_id": case_id, "at": now.isoformat()}, broken)
+                record_decision(conn, "dial", inputs, broken)
         nxt = next_dial_time(broken, loan, now) if broken else None
         return {"broken": broken, "next_try": nxt.isoformat() if nxt else None}
 
@@ -71,12 +121,21 @@ class Activities:
         with connect(self.db_url) as conn:
             row = conn.execute("SELECT id, status FROM attempt WHERE dial_key = %s", (dial_key,)).fetchone()
             if row is None:
-                loan = case_facts(conn, case_id)
-                with conn.transaction():  # the row exists before the call does
+                # The gate ran when the dial was queued; a backlog can carry it past 7 PM. Check again at the
+                # moment this worker picked the dial up (server time), with the caller ID the call will use.
+                dialed_at = activity.info().started_time
+                loan, broken, inputs = check_now(conn, case_id, dialed_at, getattr(self.phone, "from_number", None))
+                if broken:
+                    with conn.transaction():
+                        record_decision(conn, "dial", inputs, broken)
+                    nxt = next_dial_time(broken, loan, dialed_at)
+                    return {"outcome": None, "broken": broken, "next_try": nxt.isoformat() if nxt else None}
+                with conn.transaction():  # the row exists before the call does, with the decision that allowed it
                     attempt_id = conn.execute(
-                        "INSERT INTO attempt (case_id, borrower_id, direction, status, dial_key, started_at) "
-                        "VALUES (%s, %s, 'outbound', 'DIALING', %s, %s) RETURNING id",
-                        (case_id, loan["borrower_id"], dial_key, now)).fetchone()[0]
+                        "INSERT INTO attempt (case_id, borrower_id, direction, status, dial_key, started_at, dialed_at) "
+                        "VALUES (%s, %s, 'outbound', 'DIALING', %s, %s, %s) RETURNING id",
+                        (case_id, loan["borrower_id"], dial_key, now, dialed_at)).fetchone()[0]
+                    record_decision(conn, "dial", inputs, broken, attempt_id)
                 self.phone.dial(conn, attempt_id, case_id, datetime.fromisoformat(now), heartbeat=activity.heartbeat)
             else:
                 attempt_id, status = row
@@ -87,17 +146,22 @@ class Activities:
             return call_result(conn, attempt_id)
 
     @activity.defn
-    def check_promise(self, promise_id: int) -> str:
-        """On the day after the promise: kept if payments since it was made cover the first instalment."""
+    def check_promise(self, promise_id: int, upto: int | None = None) -> str:
+        """After instalment `upto` falls due: payments since the promise must cover every instalment so far.
+        Returns on_track (more instalments to come), kept or broken. upto=None: the first version, which
+        checked only the first instalment, for journeys started before per-instalment checks."""
         with connect(self.db_url) as conn, conn.transaction():
-            case_id, status, promised, paid = conn.execute(
-                "SELECT p.case_id, p.status, (p.instalments->0->>'amount')::numeric, "
+            case_id, status, instalments, paid = conn.execute(
+                "SELECT p.case_id, p.status, p.instalments, "
                 "  (SELECT coalesce(sum(amount), 0) FROM payment WHERE loan_id = c.loan_id AND posted_at >= p.created_at) "
                 "FROM promise p JOIN collection_case c ON c.id = p.case_id WHERE p.id = %s FOR UPDATE OF p",
                 (promise_id,)).fetchone()
             if status != "pending":  # a retry, or a newer promise replaced it
                 return status
-            status = "kept" if paid >= promised else "broken"
+            due = instalments[: 1 if upto is None else upto + 1]
+            if paid >= sum(Decimal(str(i["amount"])) for i in due) and upto is not None and upto + 1 < len(instalments):
+                return "on_track"
+            status = "kept" if paid >= sum(Decimal(str(i["amount"])) for i in due) else "broken"
             conn.execute("UPDATE promise SET status = %s WHERE id = %s", (status, promise_id))
             if status == "kept":
                 close_case(conn, case_id, "CURED", "promise_kept")
@@ -120,11 +184,23 @@ def close_case(conn, case_id, state, event):
 
 
 def call_result(conn, attempt_id):
-    outcome, callback_at = conn.execute("SELECT outcome, callback_at FROM attempt WHERE id = %s",
-                                        (attempt_id,)).fetchone()
-    promise = conn.execute("SELECT id, instalments FROM promise WHERE attempt_id = %s ORDER BY id DESC LIMIT 1",
-                           (attempt_id,)).fetchone()
+    outcome, callback_at, timezone = conn.execute(
+        "SELECT a.outcome, a.callback_at, b.timezone FROM attempt a JOIN borrower b ON b.id = a.borrower_id "
+        "WHERE a.id = %s", (attempt_id,)).fetchone()
+    promise = conn.execute("SELECT id, instalments FROM promise WHERE attempt_id = %s AND status = 'pending' "
+                           "ORDER BY id DESC LIMIT 1", (attempt_id,)).fetchone()
+    if promise and outcome != "PTP":
+        # The promise row is the fact. The line can drop after it was saved and before the bot wrote PTP.
+        outcome = "PTP"
     return {"attempt_id": attempt_id, "outcome": outcome,
             "callback_at": callback_at.isoformat() if callback_at else None,
             "promise_id": promise[0] if promise else None,
-            "last_date": promise[1][-1]["date"] if promise else None}
+            "last_date": promise[1][-1]["date"] if promise else None,
+            "check_at": [check_time(i["date"], timezone) for i in promise[1]] if promise else None}
+
+
+def check_time(day, timezone):
+    """When to check an instalment: the end of its day where the borrower lives, plus posting time.
+    A US borrower promising "today" has until midnight their time, not midnight UTC."""
+    end = datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(0), ZoneInfo(timezone))
+    return (end + POSTING_GRACE).isoformat()

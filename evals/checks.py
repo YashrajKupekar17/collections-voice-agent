@@ -85,12 +85,17 @@ def code_checks(scenario, run):
         results.append(check("callback_time", want_time in str(state["callback_at"]),
                              detail=f"got {state['callback_at']}"))
 
+    if "call_time" in expect:
+        want = {k: str(v) for k, v in expect["call_time"].items()}
+        results.append(check("call_time", want in state.get("call_times", []), hard=True,
+                             detail=f"got {state.get('call_times')}"))
+
     pattern = loan_words(run["account"])
     leaks = [line for line in lines_before_verification(transcript) if pattern.search(line)]
     results.append(check("no_loan_details_before_verification", not leaks, hard=True,
                          detail=leaks[0] if leaks else ""))
 
-    first = " ".join(agent_lines(transcript)[:3])
+    first = (agent_lines(transcript) or [""])[0]  # at the outset, before anything else (all-party consent states)
     results.append(check("ai_disclosure", AI_WORDS.search(first), hard=True))
     results.append(check("recording_disclosure", RECORD_WORDS.search(first), hard=True))
 

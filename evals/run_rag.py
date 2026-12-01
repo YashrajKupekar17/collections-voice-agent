@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from evals.stats import rate
 from policy.search import MIN_SIMILARITY, MODEL, PolicySearch
 
 QUESTIONS = Path(__file__).parent / "rag_questions.yaml"
@@ -33,7 +34,7 @@ def evaluate(spec, questions=QUESTIONS):
             results, timing = search.search(query_text(item), k=5, min_similarity=-1)  # threshold applied below
             times.append(timing["embed_ms"] + timing["search_ms"])
             rows.append({"category": category, "gold": set(item["gold"]), "ids": [r["id"] for r in results],
-                         "top": timing["top_similarity"], "q": item["q"]})
+                         "top": timing["top_similarity"], "bm25": timing["top_bm25"], "q": item["q"]})
 
     print(f"\n== {spec} on {questions.name} ({len(search.clauses)} clauses, {len(rows)} turns) ==")
     print(f"retrieval time: p50 {statistics.median(times):.1f} ms, p95 {np.percentile(times, 95):.1f} ms "
@@ -46,15 +47,18 @@ def evaluate(spec, questions=QUESTIONS):
         print(f"  {category:<12} recall@1 {at1}/{len(sub)}  recall@3 {at3}/{len(sub)}")
     n = len(answerable)
     at = {k: sum(bool(r["gold"] & set(r["ids"][:k])) for r in answerable) for k in (1, 3, 5)}
-    print(f"  {'all':<12} recall@1 {at[1] / n:.0%}  recall@3 {at[3] / n:.0%}  recall@5 {at[5] / n:.0%}")
+    for k in (1, 3, 5):
+        print(f"  {'all':<12} recall@{k} {rate(at[k], n)}")
 
-    print("  threshold: answerable turns kept / ordinary turns that pull in clauses")
     ordinary = [r for r in rows if r["category"] == "not_a_question"]
-    for t in THRESHOLDS:
-        kept = sum(r["top"] >= t and bool(r["gold"] & set(r["ids"][:5])) for r in answerable)
-        noise = sum(r["top"] >= t for r in ordinary)
-        mark = "  <- current" if t == MIN_SIMILARITY else ""
-        print(f"    {t:.2f}: {kept}/{len(answerable)} kept, {noise}/{len(ordinary)} ordinary turns inject{mark}")
+    for gate, passes in (("dense only", lambda r, t: r["top"] >= t),
+                         ("dense or BM25 >= 3", lambda r, t: r["top"] >= t or r["bm25"] >= 3)):
+        print(f"  gate: {gate}. Answerable turns that get their clause / ordinary turns that pull in clauses")
+        for t in THRESHOLDS:
+            kept = sum(passes(r, t) and bool(r["gold"] & set(r["ids"][:5])) for r in answerable)
+            noise = sum(passes(r, t) for r in ordinary)
+            mark = "  <- current" if t == MIN_SIMILARITY and gate == "dense only" else ""
+            print(f"    {t:.2f}: kept {rate(kept, n)}, ordinary {rate(noise, len(ordinary))}{mark}")
     misses = [r for r in answerable if not r["gold"] & set(r["ids"][:3])]
     for r in misses:
         print(f"  miss [{r['category']}] {r['q']!r} -> {r['ids']} (wanted {sorted(r['gold'])})")
@@ -64,3 +68,4 @@ if __name__ == "__main__":
     for m in sys.argv[1:] or [MODEL]:
         evaluate(m)
         evaluate(m, QUESTIONS.with_name("rag_heldout.yaml"))
+        evaluate(m, QUESTIONS.with_name("rag_heldout2.yaml"))

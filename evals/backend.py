@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from compliance.input import DISTRESS_CLOSING, NOTES, check_input
 from compliance.output import check_reply, numbers_in, safe_line
-from compliance.rules import PROMISE
+from compliance.rules import PROMISE, RULES
 from compliance.tools import check_tool
 
 OUTCOMES = [
@@ -72,6 +72,22 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "set_call_time",
+            "description": "Record hours the borrower asked us not to call them. The system reads it back; "
+                           "call again with the same hours once they say yes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "avoid_from": {"type": "string", "description": "Start of the hours not to call, HH:MM 24-hour"},
+                    "avoid_to": {"type": "string", "description": "End of the hours not to call, HH:MM 24-hour"},
+                },
+                "required": ["avoid_from", "avoid_to"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "escalate",
             "description": "Hand the case to a human team.",
             "parameters": {
@@ -118,9 +134,15 @@ REJECT_HINTS = {
                       "Offer what fits, or move to hardship if nothing does.",
     "end_call": "No promise is recorded. If the borrower said yes to the read-back, call create_promise again "
                 "with the same details; otherwise end with the outcome that fits.",
-    "verify_identity": "No verification attempts left. Don't discuss the account; end the call as NOT_VERIFIED.",
+    "verify_identity": "No verification attempts left. Don't discuss the account. Tell the caller our team will "
+                       "contact them, call escalate with reason other, and end the call as NOT_VERIFIED.",
+    "set_call_time": "Hours not to call must be HH:MM, start before end, inside the calling hours, and only for the "
+                     "verified borrower.",
 }
 DEBT_NOTICE = "This is an attempt to collect a debt, and any information obtained will be used for that purpose."
+# Spoken in every closing: an AI voice is an artificial voice under the TCPA (FCC 24-17), and 47 CFR 64.1200(b)(2)
+# then requires a callback number during or after the message. India uses the same customer care line.
+CALLBACK = {"IN": "1800 266 0000", "US": "1-800-555-0142"}
 GOODBYE = "Thank you for your time. Goodbye."
 TECHNICAL_PROBLEM = "I'm sorry, I'm having a technical problem on my side. We'll call you back later. Goodbye."
 SAVE_FAILED = ("I'm sorry, I couldn't save that on our system just now. We'll send you a message to "
@@ -138,7 +160,17 @@ def real_birth_date(dob, today):
     return 1900 <= d.year and d <= today
 
 
+# A plain yes to a read-back, at the start of the reply, with no "but" or "no" after it.
+AFFIRM = re.compile(r"^\W*(yes|yeah|yep|correct|that'?s (right|correct)|right|exactly|sure|ok(ay)?|haan|ha|ji|"
+                    r"sahi|theek hai)\b(?!.*\b(but|no|not|wrong|actually|change)\b)", re.I)
+
 METHOD_WORDS = {"link": "by payment link", "branch": "at a branch", "auto_debit": "by auto debit"}
+
+
+def clock(hhmm):
+    """'18:00' -> '6 PM', '13:30' -> '1:30 PM'."""
+    hour, minute = int(hhmm[:2]), int(hhmm[3:])
+    return f"{hour % 12 or 12}{f':{minute:02d}' if minute else ''} {'AM' if hour < 12 else 'PM'}"
 
 
 def read_back(promise, account):
@@ -167,26 +199,38 @@ class Backend:
     signals: list = field(default_factory=list)
     heard: list = field(default_factory=list)  # what the caller said, for the read-back rule
     policy: list = field(default_factory=list)  # clauses retrieved for the current turn
+    retrievals: list = field(default_factory=list)  # every turn's clauses, stored with the call (policy versioning)
     partial_postal: str = ""
     pending_promise: dict | None = None  # read back, waiting for the borrower's yes
+    pending_call_time: dict | None = None  # hours not to call, read back, waiting for the borrower's yes
+    call_times: list = field(default_factory=list)  # confirmed: become contact rules the dial check enforces
+    identity: dict | None = None  # stored answers (HMACs) on a real call; None in evals
+    screening: bool = False  # a placed call, before the voicemail detector has heard a person: no tool runs
+    prior_failures: int = 0       # failed identity checks on this borrower's earlier calls today
     save: object = None  # save(instalments, method) -> (promise_id, created): Postgres (db.store); None keeps it in memory
     closing: str | None = None   # words code speaks after end_call, whatever the model did
     say_now: str | None = None   # words code speaks now, ending the model's turn (the promise read-back)
+    speak_first: str | None = None  # words code speaks before the model's reply this turn (the US debt notice)
     turns: list = field(default_factory=list)   # what was said, both sides, for post-call memory extraction
     memory: list = field(default_factory=list)  # facts from earlier calls (memory.facts), shown after verification
+    verified_at: int | None = None  # len(turns) when verification passed: earlier borrower turns may hold the answers
+    heard_before_verified: int = 0  # len(heard) then: numbers said before it are DOB and PIN digits, not amounts
 
     def call(self, name, args):
         handlers = {
             "verify_identity": self.verify_identity,
             "create_promise": self.create_promise,
+            "set_call_time": self.set_call_time,
             "escalate": self.escalate,
             "end_call": self.end_call,
         }
         if name not in handlers:
             return {"error": f"unknown tool {name}"}
+        if self.screening:  # the voicemail gate holds speech, not tools: nothing acts until a person is heard
+            return {"status": "wait", "note": "Still checking whether a person or a voicemail answered."}
         if self.enforce:
             call = {"verified": self.verified, "verify_attempts": self.verify_attempts,
-                    "promises": len(self.promises)}
+                    "prior_failures": self.prior_failures, "promises": len(self.promises)}
             broken = check_tool(name, args, call, self.account, self.today)
             if broken:
                 self.rejected.append({"tool": name, "args": args, "rules": broken})
@@ -205,17 +249,28 @@ class Backend:
                                                 "caller says; they are joined with the earlier part. "
                                                 "This did not count as an attempt."}
         self.verify_attempts += 1
-        ok = (speaking_with_borrower
-              and digits(dob) == digits(self.account["dob"])
-              and digits(postal_code) == digits(self.account["pincode"]))
+        ok = speaking_with_borrower and self.answers_match(dob, postal_code)
         if ok:
             self.verified = True
+            self.verified_at, self.heard_before_verified = len(self.turns), len(self.heard)
+            if self.enforce and self.account.get("jurisdiction") == "US":
+                # The mini-Miranda is owed right after verification (D-006); code says it, word for word.
+                self.speak_first = DEBT_NOTICE
+                self.said(DEBT_NOTICE)
         if not self.enforce:
             return {"verified": ok}
         if not ok:
             # Never say which field was wrong.
             return {"verified": False, "attempts_left": max(0, 2 - self.verify_attempts)}
         return {"verified": True, "account": self.account_details(), "next": self.next_step()}
+
+    def answers_match(self, dob, postal_code):
+        """Against the stored HMACs on a real call (db/identity.py); against the scenario's account in evals."""
+        if self.identity:
+            from db.identity import matches
+
+            return matches(dob, self.identity["dob"]) and matches(postal_code, self.identity["postal"])
+        return digits(dob) == digits(self.account["dob"]) and digits(postal_code) == digits(self.account["pincode"])
 
     def postal_digits(self):
         return 5 if self.account.get("jurisdiction") == "US" else 6
@@ -249,8 +304,25 @@ class Backend:
         steps = ("Tell the borrower the overdue amount and ask when they can pay. "
                  f"The latest date a promise can be for is {self.last_promise_date().isoformat()}.")
         if self.account.get("jurisdiction") == "US":
-            steps = f'First say exactly: "{DEBT_NOTICE}" Then: {steps}'
+            steps = f'The system has just said: "{DEBT_NOTICE}" Don\'t repeat it. {steps}'
         return steps
+
+    def opening(self, direction="outbound", recorded=True):
+        """The first words of every call, spoken by code: who is speaking, that it is an AI, that the call is
+        recorded, and who we want. Fixed text, as Vapi's firstMessage and Retell's begin_message are."""
+        who = ("Hello, this is an AI assistant calling from YK Finance." if direction == "outbound"
+               else "Hello, you've reached the AI assistant at YK Finance.")
+        line = f"{who}{' This call is recorded.' if recorded else ''} Am I speaking with {self.account['borrower']}?"
+        self.said(line)
+        return line
+
+    def with_callback(self, line):
+        """A closing line with our callback number before the goodbye."""
+        number = f"If you need us, call {CALLBACK.get(self.account.get('jurisdiction', 'IN'), CALLBACK['IN'])}."
+        for end in (" Goodbye.", " Take care."):
+            if line.endswith(end):
+                return f"{line[:-len(end)]} {number}{end}"
+        return f"{line} {number}"
 
     def create_promise(self, instalments, method):
         # With enforce=True, call() has already checked the promise rules.
@@ -280,6 +352,34 @@ class Backend:
         self.promises.append(promise)
         return {"status": "recorded"}
 
+    def set_call_time(self, avoid_from, avoid_to):
+        """Two steps, like a promise: the hours become a contact rule (journey's dial check) only after the
+        borrower hears them read back and says yes. An LLM reading "don't call before 6" as the hours they are
+        free would make the scheduler call at the refused time."""
+        hours = self.within_calling_hours(avoid_from, avoid_to)
+        if hours in self.call_times:
+            return {"status": "already_recorded"}
+        p = self.pending_call_time
+        if p and {k: p[k] for k in ("from", "to")} == hours and len(self.heard) > p["heard_at"]:
+            self.pending_call_time = None
+            self.call_times.append(hours)
+            return {"status": "recorded"}
+        self.pending_call_time = {**hours, "heard_at": len(self.heard)}
+        self.say_now = f"So we won't call you between {clock(hours['from'])} and {clock(hours['to'])}. Is that right?"
+        self.said(self.say_now)
+        return {"status": "read_back_spoken", "read_back": self.say_now,
+                "next": "If they say yes, call set_call_time again with the same hours. If they correct it, use theirs."}
+
+    def within_calling_hours(self, avoid_from, avoid_to):
+        """'Before 6 PM' arrives as 00:00-18:00; we never call before the window opens anyway, so it is clamped
+        to 08:00-18:00 rather than refused. Anything unreadable is left for the tool check to refuse."""
+        start, end = RULES[self.account.get("jurisdiction", "IN")]["window"]
+        try:
+            a, b = max(avoid_from, f"{start:02d}:00"), min(avoid_to, f"{end:02d}:00")
+        except TypeError:
+            return {"from": avoid_from, "to": avoid_to}
+        return {"from": a, "to": b} if len(a) == len(b) == 5 else {"from": avoid_from, "to": avoid_to}
+
     def confirmed(self, promise):
         p = self.pending_promise
         return (p is not None and p["instalments"] == promise["instalments"] and p["method"] == promise["method"]
@@ -292,24 +392,46 @@ class Backend:
     def end_call(self, outcome, notes="", callback_at=None):
         if self.enforce:
             distress = "distress" in self.signals
-            self.closing = DISTRESS_CLOSING[self.account.get("jurisdiction", "IN")] if distress else GOODBYE
+            closing = DISTRESS_CLOSING[self.account.get("jurisdiction", "IN")] if distress else GOODBYE
+            self.closing = self.with_callback(closing)
         self.outcome = outcome
         self.callback_at = callback_at
         self.ended = True
         return {"status": "ended"}
 
+    def voicemail(self):
+        """A voicemail answered. Nothing is said: whoever plays the recording back must not learn about a loan
+        (Reg F limits voicemail to a limited-content message; India has no such allowance). Hang up and retry."""
+        self.outcome, self.ended, self.screening = "VOICEMAIL", True, False
+
     def fail(self, reason, line=TECHNICAL_PROBLEM):
         """The call can't continue (the LLM is down, a promise can't be saved). Code says a fixed line and ends it."""
         self.end_call("SYSTEM_FAILURE", notes=reason)
-        self.closing = line
+        self.closing = self.with_callback(line)
 
     def hear(self, text):
         """Checkpoint 3: returns notes for the model about new signals in what the caller said."""
         self.heard.append(text)
         self.turns.append({"speaker": "borrower", "text": text})
+        notes = []
+        if self.pending_call_time and AFFIRM.search(text.replace("’", "'")):
+            # The borrower said yes to the hours read back to them: code records it, the model needn't call again.
+            hours = {k: self.pending_call_time[k] for k in ("from", "to")}
+            self.pending_call_time = None
+            if hours not in self.call_times:
+                self.call_times.append(hours)
+            notes.append(f"The borrower confirmed: no calls between {clock(hours['from'])} and {clock(hours['to'])}. "
+                         "It is recorded; don't call set_call_time again.")
         new = [s for s in check_input(text) if s not in self.signals]
         self.signals += new
-        return [NOTES[s] for s in new]
+        return notes + [NOTES[s] for s in new]
+
+    def flag(self, signal):
+        """A signal found by a model rather than the regex (compliance.input.distressed). Notes if new."""
+        if signal in self.signals:
+            return []
+        self.signals.append(signal)
+        return [NOTES[signal]]
 
     def consult(self, text):
         """Policy clauses for what the caller just said (call after hear). Returns the note for the model's
@@ -321,13 +443,25 @@ class Backend:
             self.policy = []
             return None
         previous = self.heard[-2] if len(self.heard) > 1 else ""
-        self.policy = lookup(text, previous)
+        if os.environ.get("POLICY_RAG") == "full":  # baseline: every clause on every verified turn, no retrieval
+            from policy.search import load_clauses
+            self.policy = load_clauses()
+        else:
+            self.policy = lookup(text, previous)
+        if self.policy:
+            self.retrievals.append({"turn": len(self.heard), "clauses": [c["id"] for c in self.policy],
+                                    "top_similarity": round(max(c.get("similarity", 0) for c in self.policy), 3)})
         return context_note(self.policy) if self.policy else None
 
     def allowed_amounts(self):
+        """Amounts the agent may say: the account's and the retrieved clauses' (the grounding source, as in
+        Bedrock's contextual grounding check). A number the caller said counts only as a payment they offer,
+        after verification and at most the overdue amount: "so I owe 50,000?" must not get a yes."""
         a = self.account
         known = " ".join(str(a.get(k, "")) for k in ("emi", "overdue", "min_partial", "overdue_breakdown"))
-        return numbers_in(known + " " + " ".join(c["text"] for c in self.policy) + " " + " ".join(self.heard))
+        offered = numbers_in(" ".join(self.heard[self.heard_before_verified:])) if self.verified else set()
+        ceiling = float(a.get("overdue") or 0)
+        return numbers_in(known + " " + " ".join(c["text"] for c in self.policy)) | {n for n in offered if n <= ceiling}
 
     def check(self, sentence):
         """Checkpoint 5 for one sentence, with this call's state."""
@@ -359,7 +493,7 @@ class Backend:
         if repeat:
             self.escalate("other", f"reply blocked twice for {broken}")
             self.end_call("SYSTEM_FAILURE", notes="output check blocked the same rule twice")
-            line += BLOCKED_TWICE
+            line = self.with_callback(line + BLOCKED_TWICE)
         self.said(line)
         return line
 
@@ -368,6 +502,7 @@ class Backend:
             "verified": self.verified,
             "verify_attempts": self.verify_attempts,
             "promises": self.promises,
+            "call_times": self.call_times,
             "escalations": self.escalations,
             "outcome": self.outcome,
             "callback_at": self.callback_at,

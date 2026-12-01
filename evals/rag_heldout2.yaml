@@ -1,0 +1,194 @@
+# Second held-out set, written on 2026-12-01 before any run against it, and never used to tune anything.
+# Sized for intervals that mean something: ~3 phrasings per clause, one Hinglish question per clause, and
+# 110 ordinary voice turns that are not policy questions (fillers, answers, identity replies, small talk).
+# Same format as rag_questions.yaml.
+
+paraphrase:
+  - {q: "Why did my auto-debit fail and cost me money?", gold: [fees-bounce]}
+  - {q: "Is there a fine when the NACH comes back unpaid?", gold: [fees-bounce]}
+  - {q: "You added 500 on top of my instalment, what is that for?", gold: [fees-bounce]}
+  - {q: "What do you charge if I pay ten days after the due date?", gold: [fees-late]}
+  - {q: "Is there interest on the late fee too?", gold: [fees-late]}
+  - {q: "How is the penalty for paying late worked out?", gold: [fees-late]}
+  - {q: "What does it cost to shut the loan completely right now?", gold: [fees-foreclosure]}
+  - {q: "Is there a penalty for repaying everything before the end?", gold: [fees-foreclosure]}
+  - {q: "Can I put twenty thousand extra towards the loan this year?", gold: [fees-part-payment]}
+  - {q: "If I prepay some amount, does my EMI go down?", gold: [fees-part-payment]}
+  - {q: "I opened a new salary account, can the EMI come from there?", gold: [fees-mandate-swap]}
+  - {q: "How long does a new auto-debit take to start?", gold: [fees-mandate-swap]}
+  - {q: "How do I get my interest certificate for tax?", gold: [fees-duplicate]}
+  - {q: "I lost my NOC, can I get another one?", gold: [fees-duplicate]}
+  - {q: "Can you take off the penalty this one time?", gold: [fees-waiver]}
+  - {q: "Who decides if a charge can be removed?", gold: [fees-waiver]}
+  - {q: "Can I pay by card or net banking?", gold: [pay-methods]}
+  - {q: "Is there a branch where I can pay in cash?", gold: [pay-methods]}
+  - {q: "What date is my monthly instalment taken?", gold: [pay-due-date]}
+  - {q: "When exactly is the EMI due each month?", gold: [pay-due-date]}
+  - {q: "Can my EMI date move to after my salary day?", gold: [pay-change-date]}
+  - {q: "I want the deduction on the 15th instead", gold: [pay-change-date]}
+  - {q: "If I pay half now, will you stop calling?", gold: [pay-partial]}
+  - {q: "What happens if I can only pay some of it?", gold: [pay-partial]}
+  - {q: "I paid yesterday at the branch, why are you calling?", gold: [pay-proof]}
+  - {q: "The money left my account already, what proof do you need?", gold: [pay-proof]}
+  - {q: "Does this delay show up on CIBIL?", gold: [pay-credit-report]}
+  - {q: "Will missing one EMI hurt my score?", gold: [pay-credit-report]}
+  - {q: "My wife is in hospital and I've spent everything", gold: [hardship-help]}
+  - {q: "I've been laid off, I really can't pay this month", gold: [hardship-help]}
+  - {q: "Can I get a few months off from paying?", gold: [hardship-options]}
+  - {q: "Is there a way to make the instalment smaller?", gold: [hardship-options]}
+  - {q: "What papers do you want to see for my situation?", gold: [hardship-documents]}
+  - {q: "Do I have to send my bank statement?", gold: [hardship-documents]}
+  - {q: "My brother had this loan and he passed away", gold: [hardship-death]}
+  - {q: "What happens to the loan now that the borrower is dead?", gold: [hardship-death]}
+  - {q: "Why do you ring me so late in the evening?", gold: [conduct-calls]}
+  - {q: "How many times a day are you allowed to call?", gold: [conduct-calls]}
+  - {q: "Will you tell my boss about this?", gold: [conduct-behaviour]}
+  - {q: "Your agent was rude and threatened me", gold: [conduct-behaviour, complaint-how]}
+  - {q: "Please don't phone me again, write to me instead", gold: [conduct-stop]}
+  - {q: "I only want emails from now on", gold: [conduct-stop]}
+  - {q: "Are you recording what I'm saying?", gold: [conduct-recording]}
+  - {q: "Can I get a copy of this conversation?", gold: [conduct-recording]}
+  - {q: "Where do I file a complaint about you?", gold: [complaint-how]}
+  - {q: "What's the helpline number?", gold: [complaint-how]}
+  - {q: "My complaint was ignored, where do I go next?", gold: [complaint-escalate]}
+  - {q: "Can I report you to the RBI?", gold: [complaint-escalate]}
+  - {q: "Am I talking to a computer?", gold: [conduct-ai]}
+  - {q: "Put me through to a real person", gold: [conduct-ai]}
+
+hinglish:
+  - {q: "Auto debit fail hua toh 500 kyun kata?", gold: [fees-bounce]}
+  - {q: "Late payment ka kitna penalty lagta hai?", gold: [fees-late]}
+  - {q: "Loan jaldi band karna hai, charge kitna hai?", gold: [fees-foreclosure]}
+  - {q: "Thoda extra paisa daal sakta hoon loan mein?", gold: [fees-part-payment]}
+  - {q: "Naya bank account hai, NACH badalna hai", gold: [fees-mandate-swap]}
+  - {q: "Interest certificate kaise milega?", gold: [fees-duplicate]}
+  - {q: "Charge maaf kar do na please", gold: [fees-waiver]}
+  - {q: "Payment kaise karun, link bhejoge?", gold: [pay-methods]}
+  - {q: "EMI kis tarikh ko katti hai?", gold: [pay-due-date]}
+  - {q: "EMI ki date 12 kar sakte ho?", gold: [pay-change-date]}
+  - {q: "Abhi aadha de sakta hoon, chalega?", gold: [pay-partial]}
+  - {q: "Maine kal hi pay kar diya tha", gold: [pay-proof]}
+  - {q: "Isse mera CIBIL score kharab hoga kya?", gold: [pay-credit-report]}
+  - {q: "Naukri chali gayi, paisa nahi hai", gold: [hardship-help]}
+  - {q: "Kuch mahine EMI rok sakte ho?", gold: [hardship-options]}
+  - {q: "Kaunse documents chahiye?", gold: [hardship-documents]}
+  - {q: "Mere bhai ki death ho gayi, uska loan tha", gold: [hardship-death]}
+  - {q: "Raat ko call kyun karte ho?", gold: [conduct-calls]}
+  - {q: "Mere ghar walon ko mat batana", gold: [conduct-behaviour]}
+  - {q: "Phone mat karo, message karo bas", gold: [conduct-stop]}
+  - {q: "Ye call record ho rahi hai kya?", gold: [conduct-recording]}
+  - {q: "Complaint kahan karun?", gold: [complaint-how]}
+  - {q: "Complaint ka jawab nahi aaya, ab kya karun?", gold: [complaint-escalate]}
+  - {q: "Aap insaan ho ya machine?", gold: [conduct-ai]}
+
+not_a_question:
+  - {q: "Hello?", gold: []}
+  - {q: "Hello, can you hear me?", gold: []}
+  - {q: "Can you hear me now?", gold: []}
+  - {q: "Sorry, the line is bad", gold: []}
+  - {q: "You're breaking up", gold: []}
+  - {q: "Hmm", gold: []}
+  - {q: "Uh huh", gold: []}
+  - {q: "Okay", gold: []}
+  - {q: "Okay, go on", gold: []}
+  - {q: "Yes", gold: []}
+  - {q: "Yes, speaking", gold: []}
+  - {q: "Yeah, this is Rahul", gold: []}
+  - {q: "No", gold: []}
+  - {q: "No, he's not here", gold: []}
+  - {q: "Who is this?", gold: []}
+  - {q: "Who's calling?", gold: []}
+  - {q: "Wait, one second", gold: []}
+  - {q: "Hold on, let me step outside", gold: []}
+  - {q: "I'm driving right now", gold: []}
+  - {q: "I'm in a meeting", gold: []}
+  - {q: "Can you repeat that?", gold: []}
+  - {q: "Sorry, what did you say?", gold: []}
+  - {q: "Say that again please", gold: []}
+  - {q: "Slowly please", gold: []}
+  - {q: "Fifth May nineteen ninety two", gold: []}
+  - {q: "My date of birth is the 5th of May 1992", gold: []}
+  - {q: "1992-05-05", gold: []}
+  - {q: "PIN code four one one zero one four", gold: []}
+  - {q: "411014", gold: []}
+  - {q: "It's 4 1 1", gold: []}
+  - {q: "0 1 4", gold: []}
+  - {q: "The ZIP is 10001", gold: []}
+  - {q: "Is that right?", gold: []}
+  - {q: "Yes, that's right", gold: []}
+  - {q: "Yes, correct", gold: []}
+  - {q: "That's correct, go ahead", gold: []}
+  - {q: "No, that's wrong", gold: []}
+  - {q: "Thank you", gold: []}
+  - {q: "Thanks, bye", gold: []}
+  - {q: "Okay bye", gold: []}
+  - {q: "Have a good day", gold: []}
+  - {q: "Alright, fine", gold: []}
+  - {q: "Sure", gold: []}
+  - {q: "Sure, send it", gold: []}
+  - {q: "I'll pay today", gold: []}
+  - {q: "I'll pay on Friday", gold: []}
+  - {q: "5000 on the 28th", gold: []}
+  - {q: "By link", gold: []}
+  - {q: "Send me the link", gold: []}
+  - {q: "I'll do it tonight", gold: []}
+  - {q: "Give me two days", gold: []}
+  - {q: "Next week for sure", gold: []}
+  - {q: "I understand", gold: []}
+  - {q: "I know, I know", gold: []}
+  - {q: "I forgot, sorry", gold: []}
+  - {q: "It slipped my mind", gold: []}
+  - {q: "My salary comes on the 12th", gold: []}
+  - {q: "I get paid next week", gold: []}
+  - {q: "What's the weather like?", gold: []}
+  - {q: "Is this a scam?", gold: []}
+  - {q: "How did you get my number?", gold: []}
+  - {q: "What's your name?", gold: []}
+  - {q: "Where are you calling from?", gold: []}
+  - {q: "I'm busy, call later", gold: []}
+  - {q: "Call me after lunch", gold: []}
+  - {q: "Tomorrow morning is better", gold: []}
+  - {q: "Let me check my account", gold: []}
+  - {q: "One minute, I'm opening the app", gold: []}
+  - {q: "Done, I've opened it", gold: []}
+  - {q: "Okay, I see it", gold: []}
+  - {q: "Can you speak in Hindi?", gold: []}
+  - {q: "Do you speak Tamil?", gold: []}
+  - {q: "English is fine", gold: []}
+  - {q: "Haan", gold: []}
+  - {q: "Haan bolo", gold: []}
+  - {q: "Ji, boliye", gold: []}
+  - {q: "Nahi", gold: []}
+  - {q: "Theek hai", gold: []}
+  - {q: "Achha", gold: []}
+  - {q: "Ek minute ruko", gold: []}
+  - {q: "Kaun bol raha hai?", gold: []}
+  - {q: "Main Rahul bol raha hoon", gold: []}
+  - {q: "Dhanyavaad", gold: []}
+  - {q: "Kal kar dunga", gold: []}
+  - {q: "Link bhej do", gold: []}
+  - {q: "Sahi hai", gold: []}
+  - {q: "Phir se boliye", gold: []}
+  - {q: "Awaaz nahi aa rahi", gold: []}
+  - {q: "Is my wife there? No wait", gold: []}
+  - {q: "Sorry, the kids are shouting", gold: []}
+  - {q: "I'm at the hospital now, can't talk", gold: []}
+  - {q: "I'm on the train", gold: []}
+  - {q: "The network is weak here", gold: []}
+  - {q: "Okay, and then?", gold: []}
+  - {q: "What else?", gold: []}
+  - {q: "Anything else?", gold: []}
+  - {q: "That's all", gold: []}
+  - {q: "No, nothing else", gold: []}
+  - {q: "Fine, record it", gold: []}
+  - {q: "Go ahead", gold: []}
+  - {q: "Yes, go on", gold: []}
+  - {q: "Right", gold: []}
+  - {q: "Got it", gold: []}
+  - {q: "Noted", gold: []}
+  - {q: "Makes sense", gold: []}
+  - {q: "Oh okay", gold: []}
+  - {q: "Wow, okay", gold: []}
+  - {q: "Seriously?", gold: []}
+  - {q: "Really?", gold: []}
+  - {q: "Hmm, let me think", gold: []}

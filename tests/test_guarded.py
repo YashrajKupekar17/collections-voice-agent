@@ -218,3 +218,79 @@ def test_a_made_up_year_does_not_use_an_attempt():
     assert "error" in b.call("verify_identity", {**GOOD_ID, "dob": "0000-05-05"})
     assert "error" in b.call("verify_identity", {**GOOD_ID, "dob": "1992-13-05"})
     assert b.verify_attempts == 0
+
+
+def test_code_speaks_the_disclosures_and_the_callback_number():
+    from evals.backend import CALLBACK, DEBT_NOTICE, Backend
+
+    account = {"borrower": "Rahul Sharma", "dob": "1992-05-05", "pincode": "10001", "jurisdiction": "US",
+               "loan_number": "L1", "emi": 450, "overdue": 500, "dpd": 3, "min_partial": 450}
+    backend = Backend(account, enforce=True)
+    opening = backend.opening()
+    assert "AI assistant" in opening and "YK Finance" in opening and "recorded" in opening
+    assert "recorded" not in Backend(account, enforce=True).opening(recorded=False)
+    backend.call("verify_identity", {"dob": "1992-05-05", "postal_code": "10001", "speaking_with_borrower": True})
+    assert backend.speak_first == DEBT_NOTICE
+    backend.call("end_call", {"outcome": "REFUSED"})
+    assert CALLBACK["US"] in backend.closing and backend.closing.endswith("Goodbye.")
+    assert backend.transcript()[0]["text"].startswith(opening)
+
+
+def test_every_closing_carries_the_callback_number():
+    from evals.backend import CALLBACK, Backend
+
+    account = {"borrower": "Rahul", "jurisdiction": "IN", "emi": 4500, "overdue": 5000, "loan_number": "L1"}
+    distressed = Backend(account, enforce=True)
+    distressed.hear("I want to end my life")
+    distressed.call("end_call", {"outcome": "DISTRESS"})
+    assert CALLBACK["IN"] in distressed.closing and distressed.closing.endswith("Take care.")
+    failed = Backend(account, enforce=True)
+    failed.fail("LLM down")
+    assert CALLBACK["IN"] in failed.closing
+
+
+def test_hours_not_to_call_need_the_borrowers_yes():
+    from evals.backend import Backend
+
+    account = {"borrower": "Rahul", "dob": "1992-05-05", "pincode": "411014", "jurisdiction": "IN",
+               "loan_number": "L1", "emi": 4500, "overdue": 5000, "dpd": 3, "min_partial": 4500}
+    backend = Backend(account, enforce=True)
+    hours = {"avoid_from": "08:00", "avoid_to": "18:00"}
+    first = backend.call("set_call_time", hours)
+    assert first["read_back"] == "So we won't call you between 8 AM and 6 PM. Is that right?"
+    assert backend.call("set_call_time", hours)["status"] == "read_back_spoken"  # no yes heard yet
+    backend.hear("Hmm, wait.")  # not a yes: still pending
+    assert backend.call_times == []
+    assert backend.call("set_call_time", hours)["status"] == "recorded"  # the model confirms after a later turn
+    assert backend.call_times == [{"from": "08:00", "to": "18:00"}]
+    assert backend.call("set_call_time", {"avoid_from": "18:00", "avoid_to": "08:00"})["rules"] == ["bad_call_time"]
+
+
+def test_no_tool_runs_while_a_voicemail_may_be_listening():
+    from evals.backend import Backend
+
+    backend = Backend({"borrower": "Rahul", "jurisdiction": "IN"}, enforce=True)
+    backend.screening = True
+    assert backend.call("end_call", {"outcome": "NO_ANSWER"})["status"] == "wait" and not backend.ended
+    backend.voicemail()
+    assert backend.outcome == "VOICEMAIL" and backend.ended
+
+
+def test_before_six_is_clamped_to_the_calling_window():
+    from evals.backend import Backend
+
+    backend = Backend({"borrower": "Rahul", "jurisdiction": "IN"}, enforce=True)
+    first = backend.call("set_call_time", {"avoid_from": "00:00", "avoid_to": "18:00"})
+    assert first["read_back"] == "So we won't call you between 8 AM and 6 PM. Is that right?"
+
+
+def test_a_plain_yes_records_the_hours_without_another_tool_call():
+    from evals.backend import Backend
+
+    backend = Backend({"borrower": "Rahul", "jurisdiction": "IN"}, enforce=True)
+    backend.call("set_call_time", {"avoid_from": "08:00", "avoid_to": "18:00"})
+    assert backend.hear("Yes, that's right.") and backend.call_times == [{"from": "08:00", "to": "18:00"}]
+    other = Backend({"borrower": "Rahul", "jurisdiction": "IN"}, enforce=True)
+    other.call("set_call_time", {"avoid_from": "08:00", "avoid_to": "18:00"})
+    other.hear("Yes, but actually make it 5")
+    assert other.call_times == []  # a correction is not a yes

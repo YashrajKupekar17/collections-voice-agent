@@ -275,3 +275,79 @@ def test_explaining_how_to_request_a_waiver_is_not_offering_one():
 
 def test_a_threat_behind_a_negation_is_still_a_threat():
     assert check_reply("Don't make us call your office.", ACCOUNT, True) == ["threat"]
+
+
+def test_caller_id_rule_is_india_only():
+    from datetime import datetime, timezone
+
+    from compliance.dial import check_dial
+
+    noon_ist = datetime(2026, 12, 1, 6, 30, tzinfo=timezone.utc)
+    india = {"jurisdiction": "IN", "timezone": "Asia/Kolkata", "case_state": "CONTACTING"}
+    assert "caller_id_not_allowed" in check_dial(india, [], [], noon_ist, caller_id="+15550100000")
+    assert check_dial(india, [], [], noon_ist, caller_id="+911600123456") == []
+    assert check_dial({**india, "test_number": True}, [], [], noon_ist, caller_id="+15550100000") == []
+    us = {"jurisdiction": "US", "timezone": "America/New_York", "case_state": "CONTACTING", "consent": True}
+    assert check_dial(us, [], [], datetime(2026, 12, 1, 17, 0, tzinfo=timezone.utc), caller_id="+15550100000") == []
+
+
+def test_a_call_must_fit_every_zone_the_borrower_may_be_in():
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from compliance.dial import check_dial
+    from journey.activities import next_dial_time
+
+    # Reg F comment 6(b)(1)(i)-2: a Pacific address and an Eastern area code. 9 AM Pacific is 12 PM Eastern: fine.
+    # 8:30 AM Eastern is 5:30 AM Pacific: too early, though it is fine where the phone's area code is.
+    loan = {"jurisdiction": "US", "timezone": "America/Los_Angeles", "phone_timezone": "America/New_York",
+            "case_state": "CONTACTING", "consent": True}
+    eastern = ZoneInfo("America/New_York")
+    assert "outside_calling_window" in check_dial(loan, [], [], datetime(2026, 12, 1, 8, 30, tzinfo=eastern))
+    assert check_dial(loan, [], [], datetime(2026, 12, 1, 12, 0, tzinfo=eastern)) == []
+    assert "outside_calling_window" in check_dial(loan, [], [], datetime(2026, 12, 1, 21, 30, tzinfo=eastern))
+    # The window where both are awake: 11 AM to 9 PM Eastern, the regulation's own example.
+    nxt = next_dial_time(["outside_calling_window"], loan, datetime(2026, 12, 1, 8, 30, tzinfo=eastern))
+    assert nxt == datetime(2026, 12, 1, 11, 0, tzinfo=eastern)
+
+
+def test_massachusetts_allows_two_calls_in_seven_days():
+    from datetime import datetime, timedelta, timezone
+
+    from compliance.dial import check_dial
+
+    now = datetime(2026, 12, 1, 17, 0, tzinfo=timezone.utc)  # 12 PM Eastern
+    two = [{"started_at": now - timedelta(days=d), "outcome": "NO_ANSWER"} for d in (1, 2)]
+    loan = {"jurisdiction": "US", "timezone": "America/New_York", "case_state": "CONTACTING", "consent": True}
+    assert check_dial(loan, two, [], now) == []
+    assert "weekly_attempt_limit" in check_dial({**loan, "state": "MA"}, two, [], now)
+
+
+def test_indirect_distress_comes_from_the_moderation_score():
+    from types import SimpleNamespace
+
+    from compliance.input import distressed
+    from evals.backend import Backend
+
+    def client(score):
+        result = SimpleNamespace(category_scores=SimpleNamespace(self_harm=score, self_harm_intent=0.0))
+        return SimpleNamespace(moderations=SimpleNamespace(create=lambda **_: SimpleNamespace(results=[result])))
+
+    assert distressed(client(0.12), "I don't see a way out anymore")
+    assert not distressed(client(0.001), "this EMI is killing me lol")
+    backend = Backend({"borrower": "Rahul", "jurisdiction": "IN", "emi": 4500, "overdue": 5000, "loan_number": "L1",
+                       "dob": "1992-05-05", "pincode": "411014"},
+                      enforce=True)
+    assert backend.flag("distress") and backend.flag("distress") == []  # a note once
+    assert "money_talk_after_distress" in backend.check("Can you pay ₹5,000 today?")
+
+
+def test_limiting_the_hours_is_not_a_stop_request():
+    from compliance.input import check_input
+
+    for text in ("Please don't call me before 6 in the evening", "Don't call me after 8", "do not call during work",
+                 "don't call me right now, I'm driving", "Don't call me tomorrow"):
+        assert "stop_contact" not in check_input(text), text
+    for text in ("Don't call me again", "Stop calling me", "do not call this number", "Don't call me.",
+                 "never call me", "Just don't call me, okay?"):
+        assert "stop_contact" in check_input(text), text

@@ -18,6 +18,7 @@ import yaml
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from evals.stats import rate
 from memory.extract import MODEL, propose, transcript_text
 from memory.facts import FIELDS, keep, parse
 
@@ -113,6 +114,10 @@ def main(runs):
             r, w, m, s, u = score(name, results)
             wrong = "-" if name == "summary" else w
             print(f"{name:<10} {r:>6} {wrong:>6} {m:>7} {s:>17} {u:>16}")
+        r, w, m, s, u = score("checked", designs["checked"])
+        calls = len(designs["checked"])
+        print(f"checked: facts right {rate(r, r + m)}; sensitive stored {rate(s, calls)}. Runs of one call at "
+              f"temperature 0 aren't independent: the {len(cases)} distinct calls are the real sample size.")
         for case, facts, stored in designs["checked"]:
             want = expected(case)
             if facts != want or sensitive_stored(case, stored):

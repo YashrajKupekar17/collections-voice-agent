@@ -99,3 +99,31 @@ def test_the_bot_outcome_is_never_overwritten(conn):
         finish_attempt(c, attempt, "PTP")
         finish_attempt(c, attempt, "DROPPED", only_if_open=True)
     assert conn.execute("SELECT outcome FROM attempt").fetchone()[0] == "PTP"
+
+
+def test_calls_are_recorded_with_a_time_limit(conn, fast):
+    case, attempt = attempt_on_a_case(conn)
+    phone = phone_with(["busy"])
+    with app_conn() as c:
+        phone.dial(c, attempt, case, None)
+    sent = phone.client.calls.created[0]
+    assert sent["record"] is True and sent["recording_channels"] == "dual"
+    assert sent["time_limit"] < 15 * 60  # Twilio ends the call before the dial activity's own limit
+    assert conn.execute("SELECT recording_key FROM attempt WHERE id = %s", (attempt,)).fetchone()[0] == "twilio:CA1"
+
+
+def test_old_recordings_are_deleted(conn):
+    from datetime import datetime, timedelta, timezone
+
+    case, attempt = attempt_on_a_case(conn)
+    conn.execute("UPDATE attempt SET provider_call_id = 'CA9', recording_key = 'twilio:CA9', "
+                 "started_at = now() - interval '200 days' WHERE id = %s", (attempt,))
+    conn.commit()
+    deleted = []
+    recording = type("Rec", (), {"delete": lambda self: deleted.append(self)})()
+    client = type("Client", (), {"recordings": type("R", (), {"list": lambda self, call_sid: [recording]})()})()
+    with app_conn() as c:
+        assert telephony.delete_old_recordings(client, c, datetime.now(timezone.utc)) == 1
+        assert telephony.delete_old_recordings(client, c, datetime.now(timezone.utc)) == 0
+    assert len(deleted) == 1
+    assert conn.execute("SELECT recording_key FROM attempt").fetchone()[0] is None
