@@ -95,7 +95,7 @@ def finish_attempt(conn, attempt_id, outcome, callback_at=None, only_if_open=Fal
 
 
 def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, stop_requested=False, call_times=(),
-                verify_failures=0, retrievals=()):
+                verify_failures=0, retrievals=(), verified_turn=None):
     """The voice bot's end of call, all or nothing: the outcome and transcript (already redacted, db/privacy.py),
     the memory job for a verified call (memory/extract.py), and a stop-contact rule if the caller asked us to
     stop calling. stop_requested comes from code hearing it (compliance/input.py), so the rule doesn't depend
@@ -113,7 +113,12 @@ def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, st
             conn.execute("UPDATE attempt SET status = 'ENDED', outcome = %s, callback_at = %s, ended_at = now(), "
                          "verified = %s, transcript = %s, verify_failures = %s WHERE id = %s",
                          (outcome or "DROPPED", callback_at, verified, Jsonb(transcript), verify_failures, attempt_id))
-        conn.execute("UPDATE attempt SET retrievals = %s WHERE id = %s", (Jsonb(list(retrievals)), attempt_id))
+        conn.execute("UPDATE attempt SET retrievals = %s, verified_turn = %s WHERE id = %s",
+                     (Jsonb(list(retrievals)), verified_turn if verified else None, attempt_id))
+        if transcript:  # every call is audited after it ends (compliance/audit.py), not a sample
+            conn.execute("INSERT INTO outbox (idempotency_key, kind, payload) VALUES (%s, 'audit_call', %s) "
+                         "ON CONFLICT (idempotency_key) DO NOTHING",
+                         (f"attempt-{attempt_id}-audit", Jsonb({"attempt_id": attempt_id})))
         if verified and transcript:
             conn.execute("INSERT INTO outbox (idempotency_key, kind, payload) VALUES (%s, 'extract_memory', %s) "
                          "ON CONFLICT (idempotency_key) DO NOTHING",

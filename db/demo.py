@@ -95,7 +95,7 @@ def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, ver
                         redact(backend.transcript(), backend.verified_at),
                         stop_requested="stop_contact" in backend.signals, call_times=backend.call_times,
                         verify_failures=backend.verify_attempts - int(backend.verified),
-                        retrievals=backend.retrievals)
+                        retrievals=backend.retrievals, verified_turn=backend.verified_at)
 
     backend.save = save
     logger.info(f"call saved as attempt {attempt} on case {case}")

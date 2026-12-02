@@ -111,6 +111,7 @@ def main():
     from openai import OpenAI
 
     from db.migrate import connect
+    from compliance.audit import audit, audit_call
     from memory.extract import extract_memory, propose
     from db.privacy import purge_transcripts
     from journey.telephony import delete_old_recordings
@@ -123,7 +124,8 @@ def main():
         from twilio.rest import Client
         twilio = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
     handlers = {"payment_link_sms": payment_link_sms(FakeGateway(), FakeSMS()),
-                "extract_memory": extract_memory(lambda turns: propose(client, turns))}
+                "extract_memory": extract_memory(lambda turns: propose(client, turns)),
+                "audit_call": audit_call(lambda turns, call, at: audit(client, turns, call, at))}
     last_purge = 0
     if sys.argv[1:2] == ["requeue"]:
         with connect() as conn:
