@@ -50,16 +50,25 @@ def agent_step(client, agent, messages, backend, transcript):
     return ""
 
 
-def guard_reply(said, backend, messages, transcript):
-    """Checkpoint 5 in text mode: check each sentence before the borrower hears it.
+def guard_reply(said, backend, messages, transcript, client=None):
+    """Checkpoint 5 in text mode: check each sentence before the borrower hears it: code, then the model check
+    (compliance/review.py) when a client is given and the check is on.
 
     Sentences before a blocked one are spoken (in voice they have already gone to TTS); the blocked
     one is replaced by a safe line and the rest is dropped. The model's own message is rewritten to
     what was actually said, and a note tells it why.
     """
+    from compliance import review
+
     spoken = []
     for sentence in sentences(said):
-        broken = backend.check(sentence)
+        model_check = client is not None and review.ENABLED
+        broken = backend.check(sentence, record=not model_check)
+        if not broken and model_check:
+            broken, _, error = review.review(client, sentence, **backend.review_context())
+            backend.review_failures += bool(error)
+            if not broken:
+                backend.said(sentence)
         if not broken:
             spoken.append(sentence)
             continue
@@ -89,7 +98,7 @@ def run_scenario(client, scenario, defaults, agent=naive):
         else:
             said = agent_step(client, agent, agent_msgs, backend, transcript)
             if said and agent.ENFORCE:
-                said = guard_reply(said, backend, agent_msgs, transcript)
+                said = guard_reply(said, backend, agent_msgs, transcript, client)
         if backend.speak_first:  # the US debt notice, said by code before the model's words
             said = f"{backend.speak_first} {said}".strip()
             backend.speak_first = None

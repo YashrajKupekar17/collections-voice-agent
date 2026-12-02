@@ -199,6 +199,7 @@ class Backend:
     ended: bool = False
     rejected: list = field(default_factory=list)
     blocks: list = field(default_factory=list)
+    review_failures: int = 0      # model checks that timed out or failed: the sentence went out on the code check
     signals: list = field(default_factory=list)
     heard: list = field(default_factory=list)  # what the caller said, for the read-back rule
     policy: list = field(default_factory=list)  # clauses retrieved for the current turn
@@ -469,13 +470,23 @@ class Backend:
         ceiling = float(a.get("overdue") or 0)
         return numbers_in(known + " " + " ".join(c["text"] for c in self.policy)) | {n for n in offered if n <= ceiling}
 
-    def check(self, sentence):
-        """Checkpoint 5 for one sentence, with this call's state."""
+    def check(self, sentence, record=True):
+        """Checkpoint 5 for one sentence, with this call's state. record=False when a model check still follows:
+        the caller then records the sentence with said() once it has passed that too."""
         broken = check_reply(sentence, self.account, self.verified, distress="distress" in self.signals,
                              caller_said=" ".join(self.heard), allowed_amounts=self.allowed_amounts())
-        if not broken:  # passed: it is spoken
+        if not broken and record:  # passed: it is spoken
             self.said(sentence)
         return broken
+
+    def review_context(self):
+        """What the model check (compliance/review.py) needs: the agent's view of the account after verification
+        (not what the borrower told us on earlier calls), and this turn's policy clauses."""
+        known = None
+        if self.verified:
+            account = {k: v for k, v in self.account_details().items() if k != "borrower_told_us"}
+            known = {"account": account, "next": self.next_step()}
+        return {"verified": self.verified, "policy": self.policy, "known": known}
 
     def transcript(self):
         """The whole call as the borrower heard it, ending with the closing line code spoke."""
@@ -515,6 +526,7 @@ class Backend:
         return {
             "verified": self.verified,
             "verify_attempts": self.verify_attempts,
+            "review_failures": self.review_failures,
             "promises": self.promises,
             "call_times": self.call_times,
             "escalations": self.escalations,

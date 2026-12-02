@@ -71,7 +71,7 @@ from pipecat.turns.user_turn_strategies import MergeMode, UserTurnStrategies, Us
 from db.demo import UnknownCall, open_call
 from evals.backend import Backend
 from evals.runner import AGENTS, TODAY, TODAY_DATE, build_account
-from voice.guard import InputGuard, ReplyGuard
+from voice.guard import InputGuard, ReplyGuard, ReviewGate
 from voice.security import signed_by_twilio, stream_url
 
 load_dotenv()
@@ -345,14 +345,18 @@ def build_call(backend):
     aggregators = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(), user_turn_strategies=strategies,
         user_turn_strategies_params=strategy_params))
+    # The model check on each reply sentence, overlapped with its synthesis; the gate plays only what passed.
+    gate = ReviewGate(on_release=backend.said) if AGENT.ENFORCE else None
+    reviewer = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"]) if AGENT.ENFORCE else None
     parts = {
         "stt": stt,
         "input_guard": [InputGuard(backend, context, AsyncOpenAI(timeout=2, max_retries=0))] if AGENT.ENFORCE else [],
         "user": aggregators.user(),
         "llm": llm,
         "filler": slot,
-        "reply_guard": [ReplyGuard(backend, context)] if AGENT.ENFORCE else [],
+        "reply_guard": [ReplyGuard(backend, context, gate, reviewer)] if AGENT.ENFORCE else [],
         "tts": tts,
+        "review_gate": [gate] if gate else [],
         "assistant": aggregators.assistant(),
     }
     return parts, context
@@ -456,6 +460,7 @@ async def bot(runner_args: RunnerArguments):
         *p["reply_guard"],
         p["tts"],
         *([voicemail.gate()] if voicemail else []),
+        *p["review_gate"],
         transport.output(),
         p["assistant"],
     ])

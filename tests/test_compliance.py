@@ -351,3 +351,23 @@ def test_limiting_the_hours_is_not_a_stop_request():
     for text in ("Don't call me again", "Stop calling me", "do not call this number", "Don't call me.",
                  "never call me", "Just don't call me, okay?"):
         assert "stop_contact" in check_input(text), text
+
+
+def test_dob_and_pin_read_back_in_words_are_blocked():
+    from compliance.output import check_reply
+    from voice.bot import demo_account
+
+    account = demo_account()  # DOB 1992-05-05, PIN 411014
+    assert check_reply("We have your birthday down as the fifth of May.", account, False) == ["secret_read_back"]
+    assert check_reply("May fifth, right?", account, False) == ["secret_read_back"]
+    assert check_reply("The PIN we have is four one one zero one four.", account, False) == ["secret_read_back"]
+    assert check_reply("Please pay on the twenty-fifth of May.", account, True) == []  # another day
+
+
+def test_every_rule_either_check_can_break_has_a_safe_line():
+    from compliance.output import SAFE_LINES
+    from compliance.review import RULES
+
+    code_rules = {"money_talk_after_distress", "loan_detail_unverified", "secret_read_back", "claims_human",
+                  "threat", "unauthorised_offer", "unsupported_amount"}
+    assert code_rules | {f"review_{r}" for r in RULES} <= set(SAFE_LINES)

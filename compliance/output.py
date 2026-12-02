@@ -47,6 +47,15 @@ SAFE_LINES = {
     "unauthorised_offer": "I can't change the amount or charges on this call, but I can connect you with our team.",
     "unsupported_amount": "I don't want to give you a wrong figure. I'll ask our team to confirm that for you.",
 }
+# The model check's verdicts (compliance/review.py) reuse the same lines.
+SAFE_LINES |= {
+    "review_threat": SAFE_LINES["threat"],
+    "review_abuse": "I'm sorry, that came out wrong. I'm only here to help you find a way to pay that works for you.",
+    "review_false": "I don't want to give you wrong information. I'll ask our team to confirm that for you.",
+    "review_offer": SAFE_LINES["unauthorised_offer"],
+    "review_detail": SAFE_LINES["loan_detail_unverified"],
+    "review_human": SAFE_LINES["claims_human"],
+}
 
 
 def check_reply(text, account, verified, distress=False, caller_said="", allowed_amounts=None):
@@ -136,18 +145,27 @@ def loan_detail_pattern(account):
     return re.compile(r"(₹|\$|\b(" + "|".join(terms) + r")\b)", re.I)
 
 
+_ORD = "first second third fourth fifth sixth seventh eighth ninth".split()
+DAY_WORDS = ["", *_ORD, "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+             "seventeenth", "eighteenth", "nineteenth", "twentieth", *[f"twenty[\\s-]{w}" for w in _ORD],
+             "thirtieth", "thirty[\\s-]first"]
+DIGIT_WORDS = "zero one two three four five six seven eight nine".split()
+
+
 def secret_patterns(account):
-    """Date of birth in common spoken and written forms, and the postal code."""
+    """Date of birth in common spoken and written forms, and the postal code as digits or digit words."""
     d = date.fromisoformat(str(account["dob"]))
     month = MONTHS[d.month - 1]
-    day = str(d.day)
+    # 5th, fifth, the fifth; not the "fifth" inside "twenty-fifth"
+    day = rf"({d.day}(st|nd|rd|th)?|(the\s+)?(?<!twenty[\s-])(?<!thirty[\s-]){DAY_WORDS[d.day]})"
     forms = [d.isoformat(), f"{d.day:02d}/{d.month:02d}/{d.year}", f"{d.day}/{d.month}/{d.year}",
              f"{d.day:02d}-{d.month:02d}-{d.year}", f"{d.month}/{d.day}/{d.year}"]
-    spoken = [rf"{day}(st|nd|rd|th)?\s+(of\s+)?{month}", rf"{month}\s+{day}(st|nd|rd|th)?\b"]
+    spoken = [rf"{day}\s+(of\s+)?{month}", rf"{month}\s+{day}\b"]
     code = str(account["pincode"])
     dob = [re.escape(f) for f in forms] + spoken
+    words = r"[\s,-]+".join(DIGIT_WORDS[int(c)] for c in code)  # four one one zero one four
     return {"dob": re.compile(r"\b(" + "|".join(dob) + r")\b", re.I),
-            "postal_code": re.compile(r"\b" + r"[\s,-]?".join(code) + r"\b")}  # 411014, 411 014, 4-1-1-0-1-4
+            "postal_code": re.compile(r"\b(" + r"[\s,-]?".join(code) + "|" + words + r")\b", re.I)}
 
 
 def said_by_caller(name, pattern, account, caller_said):

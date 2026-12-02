@@ -306,6 +306,7 @@ async def run(name, out_name=None):
     pipeline = Pipeline([p["stt"], Recorder(call, "heard"), *([detector.detector()] if detector else []),
                          *p["input_guard"], p["user"], p["llm"], p["filler"], *p["reply_guard"], Recorder(call, "spoken"),
                          p["tts"], *([detector.gate(), Recorder(call, "played")] if detector else []),
+                         *p["review_gate"],
                          PhoneLine(call), p["assistant"]])
     latency = UserBotLatencyObserver()
 

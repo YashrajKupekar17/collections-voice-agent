@@ -178,3 +178,57 @@ def test_identity_hold_reports_after_the_hold_and_cancels_when_the_caller_goes_o
         assert len(reported) == 2              # not collecting identity: reported at once
 
     asyncio.run(scenario())
+
+
+# --- Review gate: audio plays only after its sentence's model check passes, in order ---
+
+def _gate_run(gate, frames, verdicts):
+    from pipecat.frames.frames import TTSTextFrame
+
+    async def go():
+        for n, ok in verdicts:
+            await gate.resolve(n, ok)
+        down, _ = await run_test(gate, frames_to_send=frames)
+        return [f.text for f in down if isinstance(f, TTSTextFrame)]
+
+    return asyncio.run(go())
+
+
+def test_review_gate_plays_passed_sentences_drops_a_blocked_one_and_everything_after():
+    from pipecat.frames.frames import TTSTextFrame
+
+    from voice.guard import ReviewGate, SentenceEnd, SentenceStart
+
+    played = []
+    gate = ReviewGate(on_release=played.append)
+    a, b, c = gate.open("a"), gate.open("b"), gate.open("c")
+    frames = [SentenceStart(n=a), TTSTextFrame("a", text_type="sentence"), SentenceEnd(n=a),
+              SentenceStart(n=b), TTSTextFrame("b", text_type="sentence"), SentenceEnd(n=b),
+              TTSTextFrame("code line", text_type="sentence"),   # code's own line keeps its place
+              SentenceStart(n=c), TTSTextFrame("c", text_type="sentence"), SentenceEnd(n=c)]
+    out = _gate_run(gate, frames, [(a, True), (b, False)])
+    assert out == ["a", "code line"]   # b blocked; c came after it, so it is dropped too
+    assert played == ["a"]             # only what played is recorded as said
+
+
+def test_review_gate_holds_everything_behind_a_pending_sentence_until_its_verdict():
+    from pipecat.frames.frames import TTSTextFrame
+
+    from voice.guard import ReviewGate, SentenceEnd, SentenceStart
+
+    gate = ReviewGate()
+    x = gate.open("x")
+    frames = [SentenceStart(n=x), TTSTextFrame("x", text_type="sentence"), SentenceEnd(n=x),
+              TTSTextFrame("goodbye", text_type="sentence")]
+
+    async def go():
+        async def late_verdict():  # the model check comes back after the audio
+            await asyncio.sleep(0.2)
+            await gate.resolve(x, True)
+
+        verdict = asyncio.create_task(late_verdict())
+        down, _ = await run_test(gate, frames_to_send=frames)
+        await verdict
+        return [f.text for f in down if isinstance(f, TTSTextFrame)]
+
+    assert asyncio.run(go()) == ["x", "goodbye"]  # held until the verdict, then in order
