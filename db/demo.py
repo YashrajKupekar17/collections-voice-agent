@@ -9,7 +9,8 @@ from loguru import logger
 from db.migrate import pool
 from db.identity import recent_failures, secret_hash
 from db.privacy import redact
-from db.store import finish_call, open_escalation, save_promise, start_attempt
+from db.spool import save_or_spool
+from db.store import finish_record, open_escalation, save_promise, start_attempt
 from memory.facts import load_facts
 
 import os
@@ -90,13 +91,19 @@ def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, ver
             return save_promise(conn, case, attempt, instalments, method)
 
     def close():
+        """The end-of-call record. If Postgres is down it is retried, then kept on disk and written later
+        (db/spool.py): losing it would lose a distress escalation, a stop request or a promise's outcome."""
+        record = {"attempt_id": attempt, "outcome": backend.outcome, "callback_at": backend.callback_at,
+                  "verified": backend.verified, "transcript": redact(backend.transcript(), backend.verified_at),
+                  "stop_requested": "stop_contact" in backend.signals, "call_times": backend.call_times,
+                  "verify_failures": backend.verify_attempts - int(backend.verified),
+                  "retrievals": backend.retrievals, "verified_turn": backend.verified_at,
+                  "escalations": backend.escalations, "turn_waits": backend.turn_waits}
+        return save_or_spool(save_record, record)
+
+    def save_record(record):
         with pool().connection() as conn:
-            finish_call(conn, attempt, backend.outcome, backend.callback_at, backend.verified,
-                        redact(backend.transcript(), backend.verified_at),
-                        stop_requested="stop_contact" in backend.signals, call_times=backend.call_times,
-                        verify_failures=backend.verify_attempts - int(backend.verified),
-                        retrievals=backend.retrievals, verified_turn=backend.verified_at,
-                        escalations=backend.escalations, turn_waits=backend.turn_waits)
+            finish_record(conn, record)
 
     def save_escalation(entry):
         with pool().connection() as conn:

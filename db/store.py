@@ -106,6 +106,13 @@ def open_escalation(conn, attempt_id, reason, summary, card=None, transferred=Fa
          Jsonb(card) if card else None, transferred, attempt_id)).fetchone()[0]
 
 
+def finish_record(conn, record):
+    """finish_call from a saved end-of-call record (db/demo.py, db/spool.py)."""
+    r = dict(record)
+    finish_call(conn, r.pop("attempt_id"), r.pop("outcome"), r.pop("callback_at"), r.pop("verified"),
+                r.pop("transcript"), **r)
+
+
 def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, stop_requested=False, call_times=(),
                 verify_failures=0, retrievals=(), verified_turn=None, escalations=(), turn_waits=()):
     """The voice bot's end of call, all or nothing: the outcome and transcript (already redacted, db/privacy.py),

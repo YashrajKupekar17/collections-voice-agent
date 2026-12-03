@@ -133,6 +133,8 @@ def main():
 
     from db.migrate import connect
     from compliance.audit import audit, audit_call
+    from db.spool import replay
+    from db.store import finish_record
     from memory.extract import extract_memory, propose
     from db.privacy import purge_transcripts
     from journey.telephony import delete_old_recordings
@@ -157,6 +159,7 @@ def main():
         logger.info("outbox worker started")
         while True:
             run_once(conn, handlers)
+            replay(lambda record: finish_record(conn, record))  # calls that ended while Postgres was down
             if time.monotonic() - last_purge > PURGE_EVERY_SECS:
                 now = datetime.now(timezone.utc)
                 with conn.transaction():

@@ -39,6 +39,7 @@ from pipecat.frames.frames import (
     DataFrame,
     EndWorkerFrame,
     FunctionCallResultProperties,
+    LLMContextFrame,
     LLMFullResponseStartFrame,
     LLMRunFrame,
     TTSSpeakFrame,
@@ -101,6 +102,7 @@ FILLERS = {"verify_identity": "Thank you. One moment while I check.",
            "recorded": "Thank you, that's noted."}  # only after create_promise has actually recorded it
 FILLER = "One moment."
 USE_FILLERS = os.environ.get("FILLER", "on") != "off"  # off: the before/after latency comparison
+STILL_THERE = "Sorry, just a moment."
 TRANSFER_FAILED = "I'm sorry, I couldn't connect you just now. Our team will call you back. Goodbye."
 
 
@@ -136,6 +138,9 @@ def speech_services(stack, turn_mode):
         stt = DeepgramSTTService(api_key=key, settings=DeepgramSTTService.Settings(
             keyterm=KEYTERMS, numerals=True))  # digits, not words: the model joined spoken digits wrongly
         return stt, DeepgramTTSService(api_key=key)
+    if stack == "fake":  # load tests: measured latencies, no provider calls (voice/fakes.py)
+        from voice.fakes import FakeTTS, PassThroughSTT
+        return PassThroughSTT(), FakeTTS()
     raise ValueError(f"unknown VOICE_STACK {stack!r}")
 
 
@@ -222,6 +227,71 @@ class TurnWaitObserver(BaseObserver):
         elif isinstance(frame, BotStartedSpeakingFrame) and self._stopped_at is not None:
             self._waits.append(round(time.time() - self._stopped_at, 3))
             self._stopped_at = None
+
+
+DEAD_AIR_SECS = 10        # the borrower waits this long with no reply: something is broken (SLO 2's limit)
+HANGUP_GRACE_SECS = 5     # then this long for the apology to start; if it can't (TTS is down), hang up
+QUIET_SECS = 3            # and only once the borrower has been quiet this long: never over someone still talking
+STUCK_AFTER_END_SECS = 20  # the call has ended but the pipeline hasn't stopped: hang up
+
+
+class DeadAirWatchdog(BaseObserver):
+    """Never leave a borrower on a dead line. When STT or TTS fails (a dropped websocket), a tool hangs or the
+    LLM stalls past its own timeout handling, the call goes silent; only LLM errors had a handler (P13 found six
+    calls silent for four minutes). This watches the outcome instead of each provider's error style: no agent
+    audio within DEAD_AIR_SECS of the borrower finishing, and code says the technical-problem line and ends the
+    call as SYSTEM_FAILURE (the journey retries); if even that can't be heard, it hangs up. Voice platforms
+    have the same guard (Vapi's silenceTimeoutSeconds)."""
+
+    def __init__(self, backend, task, dead_air=DEAD_AIR_SECS, grace=HANGUP_GRACE_SECS, stuck=STUCK_AFTER_END_SECS):
+        super().__init__(observe_every_push=False)
+        self._backend, self._task = backend, task
+        self._dead_air, self._grace, self._stuck = dead_air, grace, stuck
+        self._waiting_since = None   # the borrower's first pause since the agent last spoke
+        self._last_stop = None
+        self._speaking = False
+        self._apologised_at = None
+        self._ended_at = None
+
+    async def on_push_frame(self, data):
+        frame = data.frame
+        if isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._speaking, self._last_stop = False, time.time()
+            self._waiting_since = self._waiting_since or self._last_stop
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            # Not a reset: on a dead line people say "hello? ... hello?" and the clock must keep running.
+            self._speaking = True
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._waiting_since, self._apologised_at = None, None  # the agent (or the apology) was heard
+
+    async def check(self, now=None):
+        """One look; returns what it did ("apologised", "hung_up" or None). watch() calls it twice a second."""
+        now = now or time.time()
+        if self._apologised_at and now - self._apologised_at > self._grace:
+            logger.error("dead air: the apology couldn't be heard either; hanging up")
+            await self._task.cancel()
+            return "hung_up"
+        if self._backend.ended:
+            self._ended_at = self._ended_at or now
+            if now - self._ended_at > self._stuck:
+                logger.error("call ended but the line is still open; hanging up")
+                await self._task.cancel()
+                return "hung_up"
+            return None
+        quiet = not self._speaking and self._last_stop and now - self._last_stop > QUIET_SECS
+        if self._waiting_since and now - self._waiting_since > self._dead_air and quiet:
+            logger.error(f"dead air: no reply {now - self._waiting_since:.0f}s after the borrower stopped")
+            self._backend.fail("dead air: no reply")
+            self._waiting_since, self._apologised_at = None, now
+            await self._task.queue_frames([TTSSpeakFrame(self._backend.closing), EndWorkerFrame()])
+            return "apologised"
+        return None
+
+    async def watch(self):
+        while True:
+            await asyncio.sleep(0.5)
+            if await self.check() == "hung_up":
+                return
 
 
 class CutInObserver(BaseObserver):
@@ -330,6 +400,36 @@ def filler(names, result):
     return next((FILLERS[n] for n in names if n in FILLERS), FILLER)
 
 
+class Slots:
+    """Calls this process will carry at once (CALLS_PER_BOT). The dialer is the real limit (journey/worker.py:
+    DIAL_LIMIT); this is the safety net if that is ever set too high: past ~25-30 calls a process stops ending
+    turns at all (P13), so one call refused beats every call in the process stalling."""
+
+    def __init__(self, size):
+        self.size, self.used = size, 0
+
+    def take(self):
+        if self.used >= self.size:
+            return False
+        self.used += 1
+        return True
+
+    def give_back(self):
+        self.used = max(0, self.used - 1)
+
+
+SLOTS = Slots(int(os.environ.get("CALLS_PER_BOT", "20")))
+
+
+def prewarm():
+    """Loads the policy-retrieval embedding model (~210 MB) once per process, before any call. Loaded by the
+    first call instead, it froze every call already running in the process for ~2.7 s (P13 load test). LiveKit's
+    agent workers have a prewarm step for the same reason."""
+    from policy.search import lookup
+
+    lookup("warm up")
+
+
 def build_call(backend):
     """The processors between the transport's input and output, in pipeline order, plus the context.
     Shared by the live bot and the automated calls (voice/autocall.py)."""
@@ -337,14 +437,23 @@ def build_call(backend):
     llm = OpenAILLMService(api_key=os.environ["OPENAI_API_KEY"],
                            settings=OpenAILLMService.Settings(model=AGENT.MODEL,
                                                               extra=getattr(AGENT, "MODEL_OPTIONS", {})),
-                           retry_on_timeout=True, retry_timeout_secs=LLM_TIMEOUT_SECS)
-    # The OpenAI client otherwise waits up to 600 s and retries twice: minutes of silence on a phone line.
-    llm._client = llm._client.with_options(timeout=LLM_TIMEOUT_SECS, max_retries=1)
+                           retry_on_timeout=False)
+    # One try of LLM_TIMEOUT_SECS, no hidden retries: the OpenAI client otherwise waits up to 600 s, and its own
+    # retry stacked on Pipecat's left a borrower 13 s in silence when the model was slow (P13 chaos test).
+    llm._client = llm._client.with_options(timeout=LLM_TIMEOUT_SECS, max_retries=0)
+    rescue = {"used": False}  # one "just a moment" and retry per call; a second failure ends the call
 
     @llm.event_handler("on_error")
     async def on_llm_error(processor, error):
         """The LLM failed (no credits, provider down, timeout). Never leave the caller in silence."""
         if backend.ended:
+            return
+        text = str(error.error).lower()  # OpenAI's client says "Request timed out."; Pipecat's own "timeout"
+        if ("timed out" in text or "timeout" in text) and not rescue["used"]:
+            rescue["used"] = True
+            logger.warning("LLM timed out; saying a holding line and trying once more")
+            await llm.push_frame(TTSSpeakFrame(STILL_THERE))
+            await llm.queue_frame(LLMContextFrame(context))
             return
         logger.error(f"LLM failed, ending the call: {error.error}")
         backend.fail(f"LLM error: {error.error}")
@@ -419,8 +528,7 @@ def build_call(backend):
     for tool in AGENT.TOOLS:
         llm.register_function(tool["function"]["name"], run_tool)
     if AGENT.ENFORCE:
-        from policy.search import lookup
-        lookup("warm up")  # load the embedding model now, not on the borrower's first question
+        prewarm()  # a no-op after the first call: the process loads the model at start (see __main__)
 
     context = LLMContext(
         messages=[{"role": "system", "content": AGENT.system_prompt(backend.account, TODAY)
@@ -503,6 +611,19 @@ async def allowed(runner_args):
 async def bot(runner_args: RunnerArguments):
     if not await allowed(runner_args):
         return
+    if not SLOTS.take():
+        logger.error(f"refused a call: this process already carries {SLOTS.size} (raise BOT_PROCESSES, not this)")
+        ws = getattr(runner_args, "websocket", None)
+        if ws is not None:
+            await ws.close(code=1013)  # try again later
+        return
+    try:
+        await run_bot(runner_args)
+    finally:
+        SLOTS.give_back()
+
+
+async def run_bot(runner_args: RunnerArguments):
     session = uuid.uuid4().hex[:8]
     backend = Backend(demo_account(), enforce=AGENT.ENFORCE, today=TODAY_DATE)
     transport = await create_transport(runner_args, {
@@ -518,7 +639,9 @@ async def bot(runner_args: RunnerArguments):
     except UnknownCall as e:
         logger.warning(f"session {session}: {e}; hanging up without speaking")
         return
-    p, _ = build_call(backend)
+    # In a thread: each call loads its own VAD and Smart Turn models, which froze every other call in the process
+    # for up to 2.7 s when done on the event loop (P13 load test).
+    p, _ = await asyncio.to_thread(build_call, backend)
     voicemail = voicemail_detector(backend) if call_data and AGENT.ENFORCE else None  # placed calls only
     logger.info(f"session {session}: agent={AGENT.VERSION}, stack={STACK}, turn_mode={TURN_MODE}, "
                 f"llm={AGENT.MODEL}")
@@ -575,9 +698,13 @@ async def bot(runner_args: RunnerArguments):
         logger.info(f"session {session} ended, state: {backend.snapshot()}")
         await task.cancel()
 
+    watchdog = DeadAirWatchdog(backend, task)
+    task.add_observer(watchdog)
+    watching = asyncio.create_task(watchdog.watch())
     try:
         await PipelineRunner(handle_sigint=runner_args.handle_sigint).run(task)
     finally:
+        watching.cancel()
         if close_call:
             await asyncio.to_thread(close_call)
 
@@ -592,5 +719,6 @@ if __name__ == "__main__":
             migrate(conn)
     except Exception as e:
         logger.warning(f"migrations not applied ({e}); calls run unsaved if Postgres is down")
-
+    if AGENT.ENFORCE:
+        prewarm()
     main()

@@ -19,7 +19,12 @@ from journey.activities import Activities
 from journey.workflow import DIAL_QUEUE, QUEUE, CaseWorkflow
 
 TEMPORAL = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
-DIAL_LIMIT = int(os.environ.get("DIAL_LIMIT", "50"))  # the smallest of provider channels and voice workers (D-019)
+# Calls in progress at once: a dial holds its slot for the whole call, so this is admission control. It must not
+# exceed what the voice bots can carry: one bot process holds ~20 calls and collapses past ~25-30 (P13 load
+# test: a Python process is capped near one core), so the limit is bot processes x calls per process.
+CALLS_PER_BOT = int(os.environ.get("CALLS_PER_BOT", "20"))
+BOT_PROCESSES = int(os.environ.get("BOT_PROCESSES", "1"))
+DIAL_LIMIT = int(os.environ.get("DIAL_LIMIT", str(CALLS_PER_BOT * BOT_PROCESSES)))
 # Calls per second the provider accepts (Twilio: 1 by default). Above it Twilio queues calls for up to 24 h,
 # so a queued call could ring outside the calling window. The Temporal server enforces this across all workers.
 DIAL_CPS = float(os.environ.get("DIAL_CPS", "1"))

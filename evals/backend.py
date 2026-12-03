@@ -145,7 +145,7 @@ DEBT_NOTICE = "This is an attempt to collect a debt, and any information obtaine
 CALLBACK = {"IN": "1800 266 0000", "US": "1-800-555-0142"}
 GOODBYE = "Thank you for your time. Goodbye."
 TECHNICAL_PROBLEM = "I'm sorry, I'm having a technical problem on my side. We'll call you back later. Goodbye."
-SAVE_FAILED = ("I'm sorry, I couldn't save that on our system just now. We'll send you a message to "
+SAVE_FAILED = ("I'm sorry, I couldn't save that on our system just now. A colleague will contact you to "
                "confirm your payment plan. Goodbye.")
 BLOCKED_TWICE = " I'll ask a colleague from our team to follow up with you. Goodbye."
 
@@ -354,6 +354,9 @@ class Backend:
                 _, created = self.save(instalments, method)
             except Exception as e:
                 # Never confirm a promise that isn't saved: code tells the borrower and ends the call (design §2).
+                # A person follows up, as the line says: the escalation reaches the queue even if Postgres is
+                # down now (it rides in the end-of-call record, db/spool.py).
+                self.escalate("other", f"Promise not saved ({e}): {instalments} by {method}. Confirm it with them.")
                 self.fail(f"promise not saved: {e}", SAVE_FAILED)
                 return {"status": "not_saved"}
             if not created:  # saved by an earlier try of this same call

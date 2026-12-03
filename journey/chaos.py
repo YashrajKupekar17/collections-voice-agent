@@ -26,6 +26,7 @@ from journey.workflow import QUEUE, CaseWorkflow
 
 CALL_SECS = 3
 KILL_AFTER_SECS = 4
+SERVER_DOWN_SECS = 15  # CHAOS=temporal: how long the Temporal server is stopped
 ZONES = ["Asia/Kolkata", "Europe/London", "America/New_York", "Asia/Tokyo", "Pacific/Auckland", "Asia/Dubai"]
 
 
@@ -67,20 +68,27 @@ async def main(n, dial_limit):
     handles = [await client.start_workflow(CaseWorkflow.run, c, id=f"case-{c}", task_queue=QUEUE) for c in cases]
 
     await asyncio.sleep(KILL_AFTER_SECS)
-    worker.send_signal(signal.SIGKILL)  # no cleanup, no goodbye: like a machine dying
-    worker.wait()
-    with connect() as conn:
-        mid = conn.execute("SELECT status, count(*) FROM attempt WHERE case_id = ANY(%s) GROUP BY status",
-                           (cases,)).fetchall()
-    print(f"killed the worker after {KILL_AFTER_SECS}s; attempts at that moment: {dict(mid)}")
-
-    started = time.monotonic()
-    worker = start_worker(log, dial_limit)
+    if os.environ.get("CHAOS") == "temporal":
+        # The Temporal server goes away instead: workers and clients must wait it out and carry on.
+        subprocess.run(["docker", "compose", "stop", "temporal"], check=True, capture_output=True)
+        print(f"stopped the Temporal server after {KILL_AFTER_SECS}s for {SERVER_DOWN_SECS}s")
+        await asyncio.sleep(SERVER_DOWN_SECS)
+        subprocess.run(["docker", "compose", "start", "temporal"], check=True, capture_output=True)
+        started = time.monotonic()
+    else:
+        worker.send_signal(signal.SIGKILL)  # no cleanup, no goodbye: like a machine dying
+        worker.wait()
+        with connect() as conn:
+            mid = conn.execute("SELECT status, count(*) FROM attempt WHERE case_id = ANY(%s) GROUP BY status",
+                               (cases,)).fetchall()
+        print(f"killed the worker after {KILL_AFTER_SECS}s; attempts at that moment: {dict(mid)}")
+        started = time.monotonic()
+        worker = start_worker(log, dial_limit)
     try:
         results = await asyncio.wait_for(asyncio.gather(*(h.result() for h in handles)), timeout=180)
     finally:
         worker.terminate()
-    print(f"restarted worker finished all journeys in {time.monotonic() - started:.1f}s")
+    print(f"all journeys finished {time.monotonic() - started:.1f}s after the fault was cleared")
 
     placed = [json.loads(line) for line in log.read_text().splitlines()]
     per_case = {c: sum(1 for p in placed if p["case_id"] == c) for c in cases}

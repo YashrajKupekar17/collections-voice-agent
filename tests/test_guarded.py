@@ -213,7 +213,8 @@ def test_a_promise_that_cannot_be_saved_is_not_confirmed():
     b.call("create_promise", PROMISE)
     b.hear("Yes.")
     assert b.call("create_promise", PROMISE) == {"status": "not_saved"}
-    assert b.promises == [] and b.outcome == "SYSTEM_FAILURE" and "send you a message" in b.closing
+    assert b.promises == [] and b.outcome == "SYSTEM_FAILURE" and "A colleague will contact you" in b.closing
+    assert [e["reason"] for e in b.escalations] == ["other"]  # the line's promise is kept: a person follows up
 
 
 def test_a_promise_saved_by_an_earlier_try_is_not_counted_twice():

@@ -261,3 +261,104 @@ def test_turn_waits_count_from_when_the_caller_stopped_to_the_first_bot_audio():
 
     asyncio.run(go())
     assert len(waits) == 1 and 1.9 < waits[0] < 2.2
+
+
+def test_a_full_process_refuses_the_next_call_and_takes_one_after_a_call_ends():
+    from voice.bot import Slots
+
+    slots = Slots(2)
+    assert slots.take() and slots.take() and not slots.take()
+    slots.give_back()
+    assert slots.take()
+
+
+def test_the_dial_limit_follows_the_bot_capacity(monkeypatch):
+    import importlib
+
+    import journey.worker as worker
+
+    monkeypatch.setenv("CALLS_PER_BOT", "20")
+    monkeypatch.setenv("BOT_PROCESSES", "3")
+    monkeypatch.delenv("DIAL_LIMIT", raising=False)
+    assert importlib.reload(worker).DIAL_LIMIT == 60
+    monkeypatch.delenv("BOT_PROCESSES")
+    importlib.reload(worker)
+
+
+# --- Dead air: never leave a borrower on a silent line ---
+
+class _Task:
+    def __init__(self):
+        self.queued, self.cancelled = [], False
+
+    async def queue_frames(self, frames):
+        self.queued += frames
+
+    async def cancel(self):
+        self.cancelled = True
+
+
+class _Push:
+    def __init__(self, frame):
+        self.frame = frame
+
+
+def test_dead_air_apologises_then_hangs_up_if_the_apology_cant_be_heard():
+    from pipecat.frames.frames import TTSSpeakFrame, VADUserStoppedSpeakingFrame
+
+    from voice.bot import DeadAirWatchdog
+
+    backend, task = Backend(demo_account(), enforce=True), _Task()
+    dog = DeadAirWatchdog(backend, task, dead_air=10, grace=5)
+
+    async def go():
+        await dog.on_push_frame(_Push(VADUserStoppedSpeakingFrame(stop_secs=0.2)))
+        start = clock.time()
+        assert await dog.check(start + 5) is None                  # still within normal waiting
+        assert await dog.check(start + 11) == "apologised"         # nothing came back: code speaks
+        assert backend.outcome == "SYSTEM_FAILURE" and isinstance(task.queued[0], TTSSpeakFrame)
+        assert await dog.check(start + 17) == "hung_up" and task.cancelled  # TTS is dead too
+
+    import time as clock
+    asyncio.run(go())
+
+
+def test_no_dead_air_when_the_bot_answers_or_the_caller_keeps_talking():
+    from pipecat.frames.frames import BotStartedSpeakingFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+
+    from voice.bot import DeadAirWatchdog
+
+    backend, task = Backend(demo_account(), enforce=True), _Task()
+    dog = DeadAirWatchdog(backend, task, dead_air=10, grace=5)
+
+    async def go():
+        import time as clock
+        await dog.on_push_frame(_Push(VADUserStoppedSpeakingFrame(stop_secs=0.2)))
+        await dog.on_push_frame(_Push(BotStartedSpeakingFrame()))
+        assert await dog.check(clock.time() + 30) is None
+        await dog.on_push_frame(_Push(VADUserStoppedSpeakingFrame(stop_secs=0.2)))
+        await dog.on_push_frame(_Push(VADUserStartedSpeakingFrame()))  # still talking: never cut in
+        assert await dog.check(clock.time() + 30) is None and not task.queued
+
+    asyncio.run(go())
+
+
+def test_dead_air_keeps_counting_when_the_borrower_says_hello_again():
+    from pipecat.frames.frames import VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+
+    from voice.bot import DeadAirWatchdog
+
+    backend, task = Backend(demo_account(), enforce=True), _Task()
+    dog = DeadAirWatchdog(backend, task, dead_air=10, grace=5)
+
+    async def go():
+        import time as clock
+        start = clock.time()
+        await dog.on_push_frame(_Push(VADUserStoppedSpeakingFrame(stop_secs=0.2)))   # "...by Friday."
+        await dog.on_push_frame(_Push(VADUserStartedSpeakingFrame()))                # "Hello?"
+        await dog.on_push_frame(_Push(VADUserStoppedSpeakingFrame(stop_secs=0.2)))
+        assert await dog.check(start + 2) is None
+        dog._last_stop = start + 6  # the last "hello?" ended 6 s in
+        assert await dog.check(start + 11) == "apologised"  # 11 s since the first pause, quiet for 5 s
+
+    asyncio.run(go())
