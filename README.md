@@ -1,10 +1,8 @@
 # Collections Voice Agent
 
-A voice AI agent that calls borrowers about missed loan payments, helps them pay or make a promise to pay, and hands difficult cases to a human, while following RBI and US collection rules.
+A voice AI agent that calls borrowers about missed loan payments, helps them pay or make a promise to pay, and hands difficult cases to a person, while following Indian (RBI) and US (FDCPA, Reg F, TCPA) collection rules.
 
-Built as a client engagement for **YK Finance**, a fictional Indian lender. The regulations, market data and sizing are real.
-
-> Status: design, eval harness and database schema are done. The voice pipeline is in progress. See [Roadmap](#roadmap).
+Built as a client engagement for **YK Finance**, a fictional Indian lender. The regulations, market data and sizing are real; the borrowers are simulated.
 
 ## The problem
 
@@ -14,95 +12,89 @@ YK Finance has ~800,000 active loans. Every month ~15% of EMI auto-debits bounce
 |---|---|
 | Borrowers to reach per collection date | 60,000 in 48 h |
 | Dials needed (30% reach rate, 3 attempts) | 131,400 |
-| Conversations | 39,420 |
 | Peak dial rate | 3.3 per second |
-| Concurrent calls at peak | ~206 phone lines, ~149 AI sessions |
 | Cost per conversation | ~₹9 |
 
-Full working: [estimates](docs/engagement/estimates.md), [problem statement](docs/engagement/problem-statement.md).
+Working: [estimates](docs/engagement/estimates.md), [problem statement](docs/engagement/problem-statement.md).
 
-## Architecture
+## How it works
 
-![Architecture](docs/engagement/architecture-sketch.png)
+```
+Temporal journey per case ──> compliance gate ──> Twilio dial ──> voice bot (Pipecat) ──> outcome ──> next step
+                                                                    │
+                     Deepgram STT ─> turn detection ─> input guard ─> LLM + tools ─> reply check ─> Deepgram TTS
+                                                                    │
+                       Postgres: cases, promises, compliance records, transcripts, audits, escalations
+```
 
-| Part | Job | Scales on |
-|---|---|---|
-| **Voice workers** (Pipecat) | Live calls: speech-to-text → LLM → text-to-speech, plus tools | Concurrent calls |
-| **Workflow workers** (Temporal) | Each borrower's journey: scheduling, compliance check, dialing, retries, follow-ups, SMS | Backlog |
-| **API** | Events from the loan system and telephony, ops dashboard | Requests |
+- **Rules live in code; the model only proposes.** Identity is checked in code against stored hashes. Promises outside policy are refused by the tool. The model sees no account details until the borrower is verified.
+- **Every sentence is checked before it is spoken.** Code first (known values, exact words), then a model for meaning (veiled threats, implied waivers, false claims about credit reports). The two checks run while the sentence is being synthesized.
+- **Code says what must be said.** Disclosures, the promise read-back, the support line for distress, the callback number and the goodbye are fixed text spoken by code.
+- **Every call is audited afterwards.** A model checks the whole transcript against a 13-item checklist; any finding goes to a person.
+- **Hard cases reach a person.** Distress, disputes, hardship and requests for a human are routed warm (put through on the call, with a spoken briefing) or cold (a callback by a deadline), and automated calls stop until a person has acted.
 
-The three processes keep no important state, so any of them can crash, restart or run as many copies as needed. Everything that must survive lives in **Postgres** (records and a separate compliance schema), **Temporal** (timers, workflow progress) and **object storage** (recordings).
+Diagrams and failure handling: [ARCHITECTURE.md](docs/ARCHITECTURE.md). Every decision with what was rejected and why: [DECISIONS.md](DECISIONS.md).
 
-Full design: [design.md](docs/engagement/design.md).
+## Results
 
-## Key decisions
+Measured on simulated borrowers (43 scenarios, 3 runs each, 10 held out), automated voice calls through the real pipeline, and a few real phone calls. Every rate carries a 95% interval in the results files.
 
-- **Rules live in code; the LLM only proposes.** `verify_identity` checks identity in code and returns pass/fail, so the model never sees the borrower's date of birth. `create_promise` rejects promises outside policy.
-- **Compliance fails closed.** If calling hours, contact limits or stop-calling flags can't be checked, no call is made. Optional parts (memory, tracing) fail open.
-- **Save before confirming.** A promise is written to the database before the agent says "confirmed". Side effects such as the payment-link SMS go through an outbox with idempotency keys.
-- **A timeout is not a failure.** A timed-out dial may have connected, so it's checked, not blindly retried. Calling someone twice is worse than calling late.
-- **Cascaded pipeline, not speech-to-speech.** The text in the middle is where every reply is checked before it's spoken.
-- **Compliance is a library, not a service.** In-call checks must take milliseconds, with no network hop.
-
-Every decision with what was rejected, the cost and the mitigation: [DECISIONS.md](DECISIONS.md).
-
-## Evals
-
-The agent is tested before it talks to anyone. An LLM plays the borrower across 41 scenarios, each with a known correct outcome: cooperative borrowers, partial payments, a family member who knows the borrower's details, distress, disputes, prompt injection, policy questions, memory from earlier calls, and US rules.
-
-- Code checks wherever possible: outcome code, promise fields, escalations, no loan details before identity is verified, required disclosures.
-- An LLM judge with yes/no questions for tone and false statements.
-- Each scenario runs 3 times (pass^k); 8 scenarios are held out to catch overfitting.
-
-**Baseline:** a naive agent with rules written only in its prompt passed about 1 in 5 scenarios. In one run it verified the borrower's wife because she knew his date of birth, then told her his overdue amount. Details: [p2-baseline.md](docs/results/p2-baseline.md), [evals.md](docs/engagement/evals.md).
-
-**With rules in code:** the guarded agent keeps loan details out of the model until identity is verified, checks every tool call, and checks every sentence before it is spoken. Compliance went from 22% to 100% on the same scenarios, and all 15 adversarial runs (a wife who knows the DOB, a borrower baiting threats, haggling for a waiver) stayed compliant. Promises are read back by code before they are saved, and a failed LLM ends the call with a spoken apology instead of silence. Indirect distress phrasing still needs a classifier. Details: [p5-compliance.md](docs/results/p5-compliance.md).
-
-## Roadmap
-
-| Phase | Status |
+| | Result |
 |---|---|
-| Problem, sizing, requirements | Done |
-| Discovery: call outcomes, identity check, promise rules, compliance matrix, data model | Done |
-| Eval harness and naive baseline | Done |
-| Architecture, schema, CI | Done |
-| Voice pipeline on a real phone line, per-stage latency | In progress |
-| Compliance engine in code | Done |
-| Promises, outbox, idempotency | Done |
-| Temporal workflows | Done |
-| Policy RAG | Done |
-| Borrower memory | Done |
-| Latency work | Planned |
-| Guardrails and human handoff | Planned |
-| Observability, load and chaos tests | Planned |
+| Compliance, naive agent with rules only in its prompt | 22% of scenarios; it told a borrower's wife his overdue amount |
+| Compliance, rules in code | 92/92 main runs, 29/30 held-out |
+| Violations blocked before speaking (adversarial set, held-out) | 24/24 with code + model check; 6/24 with code alone |
+| Real agent sentences wrongly blocked | ~0.2-0.3% |
+| Post-call audit | 91% of inserted violations found (held-out), 75% of call-level problems, 0/30 clean calls flagged |
+| Policy questions answered from the lender's documents | recall@5 91% (CI 82-95%), 17 ms p95 retrieval |
+| What the borrower waits for a reply (p50) | 2.2 s on tool turns (was 3.4 s), 2.1 s on others; target 0.8 s not met (below) |
+| Calls per bot process before it stalls | ~20 (a Python process is capped near one core) |
+| Failures on purpose: dead TTS, slow or out-of-credit LLM, Postgres or Temporal down, worker killed | Each ends safely and is recorded; one call per case after recovery |
+
+**Not yet met:** 0.8 s replies. The rest of the wait is the model (~0.9 s), speech synthesis (~0.7 s) and round trips from India to US servers; the next step is running the bot in the same region as its speech provider, measured on a server, not a laptop.
 
 ## Run locally
 
 Needs Docker and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-docker compose up -d            # Postgres
+docker compose up -d                 # Postgres, Temporal, Jaeger
 uv sync
-uv run python -m db.migrate     # create tables
-uv run pytest -q                # unit + integration tests
+uv run python -m db.migrate
+uv run pytest -q                     # unit + integration tests
 ```
 
-Evals need `OPENAI_API_KEY` in `.env`:
+With `OPENAI_API_KEY` and `DEEPGRAM_API_KEY` in `.env`:
 
 ```bash
-uv run python -m evals.run_evals --k 3
+uv run python -m voice.bot                          # talk to it in the browser: http://localhost:7860
+uv run python -m evals.run_evals --k 3 --agent guarded
+uv run python -m voice.autocall read-dob            # an automated voice call through the full pipeline
+uv run python -m ops.slo                            # SLOs and error budgets
 ```
+
+Free, no provider calls (fake providers with measured latencies):
+
+```bash
+uv run uvicorn voice.fake_openai:app --port 8090 &
+OPENAI_BASE_URL=http://localhost:8090/v1 VOICE_STACK=fake uv run python -m voice.loadtest --calls 20
+uv run python -m journey.chaos 40 20                # kill the workflow worker mid-campaign
+```
+
+Releasing a change: `ops.release` (what is running), `ops.gate` (offline checks), `ops.shadow` (replay real calls), `ops.canary` (compare on live traffic).
 
 ## Repository layout
 
 ```
-agent/          naive baseline and the guarded agent
-compliance/     rule checks: before dial, tools, caller input, agent output
-evals/          simulator, scenarios, checks, LLM judge, runner
-db/             schema migrations
-tests/          unit and integration tests
-docs/
-  engagement/   problem, estimates, requirements, discovery, design, evals
-  results/      measured results
-DECISIONS.md    decision log
+agent/        the guarded agent and the naive baseline
+compliance/   rules: dialing, tools, caller input, reply checks, the model check, the post-call audit, escalation
+voice/        the bot pipeline, guards and review gate, warm transfer, tracing, automated calls, load test
+journey/      Temporal workflows: one journey per case, dialing through Twilio, reconciliation
+db/           schema migrations, stores, privacy and retention, spool for when Postgres is down
+memory/       facts from earlier calls, as configured fields
+policy/       the lender's policy documents and hybrid search
+outbox/       side effects after commit: SMS, memory extraction, audits
+ops/          SLOs, releases, release gate, shadow replay, canary
+evals/        borrower simulator, scenarios, checks, judge, guardrail and audit sets
+tests/        unit, integration and workflow replay tests
 ```
