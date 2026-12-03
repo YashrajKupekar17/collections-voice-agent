@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When something fails</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&display=swap">
+<style>
+  body { margin: 0; background: #ffffff; color: #1e1e1e; }
+  .wrap { padding: 16px; }
+  svg { display: block; width: 100%; max-width: 1400px; margin: 0 auto; height: auto;
+        font-family: "Kalam", "Comic Sans MS", cursive; }
+</style>
+</head>
+<body>
+<div class="wrap"><svg id="d" viewBox="0 0 1400 860" role="img" aria-label="When something fails"></svg></div>
+<script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
+<script>
+const S = {"title": "When something fails", "zones": [], "boxes": [["f0", 40, 120, 380, 70, "#ffc9c9", "Silence 10 s", "dead TTS · STT · stuck tool"], ["h0", 520, 120, 420, 70, "#a5d8ff", "Apology, then hang up", "if even that can't play"], ["r0", 1040, 120, 320, 70, "#b2f2bb", "SYSTEM_FAILURE", "journey calls again"], ["f1", 40, 210, 380, 70, "#ffc9c9", "LLM slow > 4 s", ""], ["h1", 520, 210, 420, 70, "#a5d8ff", "'Sorry, just a moment.'", "then one more try"], ["r1", 1040, 210, 320, 70, "#b2f2bb", "Normal outcome", "or SYSTEM_FAILURE"], ["f2", 40, 300, 380, 70, "#ffc9c9", "LLM down · no credits", ""], ["h2", 520, 300, 420, 70, "#a5d8ff", "Technical-problem line", "with the callback number"], ["r2", 1040, 300, 320, 70, "#b2f2bb", "SYSTEM_FAILURE", ""], ["f3", 40, 390, 380, 70, "#ffc9c9", "Reply check times out", ""], ["h3", 520, 390, 420, 70, "#a5d8ff", "Sentence still goes out", "on the code check"], ["r3", 1040, 390, 320, 70, "#b2f2bb", "Counted", "for the audit"], ["f4", 40, 480, 380, 70, "#ffc9c9", "Postgres down", "during the call"], ["h4", 520, 480, 420, 70, "#a5d8ff", "'A colleague will contact you'", "promise not confirmed"], ["r4", 1040, 480, 320, 70, "#b2f2bb", "Escalation + spool", "written when it's back"], ["f5", 40, 570, 380, 70, "#ffc9c9", "Temporal down · worker killed", ""], ["h5", 520, 570, 420, 70, "#a5d8ff", "Calls in progress finish", ""], ["r5", 1040, 570, 320, 70, "#b2f2bb", "One call per case", "journeys resume"], ["f6", 40, 660, 380, 70, "#ffc9c9", "Transfer unanswered 20 s", ""], ["h6", 520, 660, 420, 70, "#a5d8ff", "Callback time + SMS", ""], ["r6", 1040, 660, 320, 70, "#b2f2bb", "Escalation open", "with its deadline"], ["f7", 40, 750, 380, 70, "#ffc9c9", "Bot process full", ""], ["h7", 520, 750, 420, 70, "#a5d8ff", "No call placed", "no dial slot"], ["r7", 1040, 750, 320, 70, "#b2f2bb", "Dialed later", ""]], "badges": [], "notes": [], "labels": [[40, 100, "WHAT FAILS", 15, "start", "#6c757d"], [520, 100, "WHAT THE BORROWER HEARS", 15, "start", "#6c757d"], [1040, 100, "WHAT IS RECORDED", 15, "start", "#6c757d"]], "arrows": [[[[422, 155], [518, 155]], "", [0, 0], "middle", false, false], [[[942, 155], [1038, 155]], "", [0, 0], "middle", false, false], [[[422, 245], [518, 245]], "", [0, 0], "middle", false, false], [[[942, 245], [1038, 245]], "", [0, 0], "middle", false, false], [[[422, 335], [518, 335]], "", [0, 0], "middle", false, false], [[[942, 335], [1038, 335]], "", [0, 0], "middle", false, false], [[[422, 425], [518, 425]], "", [0, 0], "middle", false, false], [[[942, 425], [1038, 425]], "", [0, 0], "middle", false, false], [[[422, 515], [518, 515]], "", [0, 0], "middle", false, false], [[[942, 515], [1038, 515]], "", [0, 0], "middle", false, false], [[[422, 605], [518, 605]], "", [0, 0], "middle", false, false], [[[942, 605], [1038, 605]], "", [0, 0], "middle", false, false], [[[422, 695], [518, 695]], "", [0, 0], "middle", false, false], [[[942, 695], [1038, 695]], "", [0, 0], "middle", false, false], [[[422, 785], [518, 785]], "", [0, 0], "middle", false, false], [[[942, 785], [1038, 785]], "", [0, 0], "middle", false, false]]};
+const svg = document.getElementById("d");
+const rc = rough.svg(svg);
+const NS = "http://www.w3.org/2000/svg";
+let seed = 7;
+const o = (extra) => Object.assign({ roughness: 1.1, bowing: 1, stroke: "#1e1e1e", strokeWidth: 1.6, seed: seed++ }, extra);
+
+function text(x, y, str, size, opts = {}) {
+  const t = document.createElementNS(NS, "text");
+  t.setAttribute("x", x); t.setAttribute("y", y);
+  t.setAttribute("font-size", size);
+  t.setAttribute("text-anchor", opts.anchor || "start");
+  t.setAttribute("fill", opts.color || "#1e1e1e");
+  if (opts.bold) t.setAttribute("font-weight", "700");
+  t.textContent = str;
+  svg.appendChild(t);
+}
+
+document.fonts.load("20px Kalam").finally(() => {
+  text(40, 50, S.title, 30, { bold: true });
+  for (const [x, y, w, h, label, off] of S.zones) {
+    svg.appendChild(rc.rectangle(x, y, w, h, o({ stroke: "#868e96", strokeWidth: 1.2, strokeLineDash: [8, 6], roughness: 0.8 })));
+    text(x + off, y + 22, label, 14, { color: "#6c757d" });
+  }
+  for (const [x, y, str, size, anchor, color] of S.labels) text(x, y, str, size, { anchor, color });
+  for (const [id, x, y, w, h, fill, title, sub] of S.boxes) {
+    svg.appendChild(rc.rectangle(x, y, w, h, o({ fill, fillStyle: "hachure", hachureGap: 7, fillWeight: 1.2 })));
+    const mid = y + h / 2 + (sub ? -4 : 7);
+    text(x + w / 2, mid, title, 19, { anchor: "middle", bold: true });
+    if (sub) text(x + w / 2, mid + 22, sub, 14.5, { anchor: "middle", color: "#343a40" });
+  }
+  for (const [x, y, w, h, label, fill] of S.badges) {
+    svg.appendChild(rc.rectangle(x, y, w, h, o({ fill, fillStyle: "solid", strokeWidth: 1.3 })));
+    text(x + w / 2, y + h / 2 + 5, label, 14, { anchor: "middle" });
+  }
+  for (const [x, y, w, h, label] of S.notes) {
+    svg.appendChild(rc.rectangle(x, y, w, h, o({ fill: "#fff3bf", fillStyle: "solid", stroke: "#f08c00" })));
+    const lines = label.split("\n");
+    const top = y + h / 2 - (lines.length - 1) * 12 + 5;
+    lines.forEach((line, i) => text(x + w / 2, top + i * 24, line, 16, { anchor: "middle" }));
+  }
+  function head(p, q) {
+    const a = Math.atan2(q[1] - p[1], q[0] - p[0]), L = 12, s = 0.45;
+    for (const d of [a + Math.PI - s, a + Math.PI + s])
+      svg.appendChild(rc.line(q[0], q[1], q[0] + L * Math.cos(d), q[1] + L * Math.sin(d), o({ roughness: 0.6 })));
+  }
+  for (const [pts, label, [lx, ly], anchor, both, dashed] of S.arrows) {
+    svg.appendChild(rc.linearPath(pts, o(dashed ? { roughness: 0.9, strokeLineDash: [7, 6] } : { roughness: 0.9 })));
+    head(pts[pts.length - 2], pts[pts.length - 1]);
+    if (both) head(pts[1], pts[0]);
+    if (label) text(lx, ly, label, 15, { anchor, color: "#1971c2" });
+  }
+  document.body.setAttribute("data-done", "1");
+});
+</script>
+</body>
+</html>
