@@ -51,8 +51,8 @@ from pipecat.transports.base_transport import TransportParams
 from db.demo import open_call
 from evals.backend import Backend
 from evals.runner import TODAY_DATE
-from voice.bot import (AGENT, FILLER, FILLERS, STACK, TURN_MODE, USE_FILLERS, append_result, build_call,
-                       demo_account, save_latency, voicemail_detector)
+from voice.bot import (AGENT, FILLER, FILLERS, STACK, TURN_MODE, USE_FILLERS, TurnWaitObserver, append_result,
+                       build_call, demo_account, save_latency, voicemail_detector)
 
 load_dotenv()
 
@@ -314,8 +314,14 @@ async def run(name, out_name=None):
     async def on_breakdown(observer, breakdown):
         save_latency(session, breakdown, source="autocall", script=name, fillers=USE_FILLERS)
 
+    from voice import tracing
+
     task = PipelineTask(pipeline, params=PipelineParams(audio_in_sample_rate=RATE, enable_metrics=True),
-                        observers=[latency])
+                        observers=[latency, TurnWaitObserver(backend.turn_waits)],
+                        enable_tracing=tracing.setup(), conversation_id=str(backend.attempt_id or session),
+                        additional_span_attributes=tracing.call_attributes(backend.attempt_id, None,
+                                                                           {"agent": AGENT.VERSION,
+                                                                            "model": AGENT.MODEL}))
 
     async def go():
         await asyncio.sleep(0.5)

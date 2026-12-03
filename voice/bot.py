@@ -43,6 +43,7 @@ from pipecat.frames.frames import (
     LLMRunFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
@@ -200,6 +201,27 @@ def turn_strategies(turn_mode, collecting=None):
     stop = [IdentityHold(turn_analyzer=analyzer, collecting=collecting) if collecting
             else TurnAnalyzerUserTurnStopStrategy(turn_analyzer=analyzer)]
     return UserTurnStrategies(start=start, stop=stop), UserTurnStrategiesParams()
+
+
+class TurnWaitObserver(BaseObserver):
+    """What the borrower waited on each turn, for the latency SLO (ops/slo.py): from when they stopped speaking
+    (VAD's stop, minus the silence it waited to be sure) to the agent's first audio, a filler included. A turn
+    where they start talking again before the agent speaks isn't counted: they weren't waiting."""
+
+    def __init__(self, waits):
+        super().__init__(observe_every_push=False)
+        self._waits = waits
+        self._stopped_at = None
+
+    async def on_push_frame(self, data):
+        frame = data.frame
+        if isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._stopped_at = frame.timestamp - frame.stop_secs
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._stopped_at = None
+        elif isinstance(frame, BotStartedSpeakingFrame) and self._stopped_at is not None:
+            self._waits.append(round(time.time() - self._stopped_at, 3))
+            self._stopped_at = None
 
 
 class CutInObserver(BaseObserver):
@@ -531,10 +553,14 @@ async def bot(runner_args: RunnerArguments):
         Transfer(backend.call_sid),
         p["assistant"],
     ])
+    from voice import tracing
+
     task = PipelineTask(
         pipeline,
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
-        observers=[latency, CutInObserver(on_cut_in)],
+        observers=[latency, CutInObserver(on_cut_in), TurnWaitObserver(backend.turn_waits)],
+        enable_tracing=tracing.setup(), conversation_id=str(backend.attempt_id or session),
+        additional_span_attributes=tracing.call_attributes(backend.attempt_id, backend.call_sid, versions(backend)),
     )
 
     @transport.event_handler("on_client_connected")

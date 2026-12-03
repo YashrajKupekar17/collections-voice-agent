@@ -1,4 +1,4 @@
-# Local stack: Postgres, and Temporal storing its state in the same Postgres server.
+# Local stack: Postgres, Temporal storing its state in the same Postgres server, and Jaeger for traces.
 services:
   postgres:
     image: postgres:17
@@ -36,6 +36,15 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
     ports:
       - "8080:8080"
+
+  # Traces (voice/tracing.py, TRACING=on): OTLP over HTTP on 4318, the UI on http://localhost:16686.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "4318:4318"
+      - "16686:16686"
 
 volumes:
   pgdata:

@@ -232,3 +232,32 @@ def test_review_gate_holds_everything_behind_a_pending_sentence_until_its_verdic
         return [f.text for f in down if isinstance(f, TTSTextFrame)]
 
     assert asyncio.run(go()) == ["x", "goodbye"]  # held until the verdict, then in order
+
+
+# --- What the borrower waited, per turn (the latency SLO) ---
+
+def test_turn_waits_count_from_when_the_caller_stopped_to_the_first_bot_audio():
+    import time as clock
+
+    from pipecat.frames.frames import BotStartedSpeakingFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+
+    from voice.bot import TurnWaitObserver
+
+    class Push:
+        def __init__(self, frame):
+            self.frame = frame
+
+    waits = []
+    observer = TurnWaitObserver(waits)
+
+    async def go():
+        now = clock.time()
+        await observer.on_push_frame(Push(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=now - 1.8)))
+        await observer.on_push_frame(Push(BotStartedSpeakingFrame()))      # waited ~2.0 s
+        await observer.on_push_frame(Push(BotStartedSpeakingFrame()))      # the upstream copy: not a new turn
+        await observer.on_push_frame(Push(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=clock.time())))
+        await observer.on_push_frame(Push(VADUserStartedSpeakingFrame()))  # they went on talking: not waiting
+        await observer.on_push_frame(Push(BotStartedSpeakingFrame()))
+
+    asyncio.run(go())
+    assert len(waits) == 1 and 1.9 < waits[0] < 2.2

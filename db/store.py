@@ -107,7 +107,7 @@ def open_escalation(conn, attempt_id, reason, summary, card=None, transferred=Fa
 
 
 def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, stop_requested=False, call_times=(),
-                verify_failures=0, retrievals=(), verified_turn=None, escalations=()):
+                verify_failures=0, retrievals=(), verified_turn=None, escalations=(), turn_waits=()):
     """The voice bot's end of call, all or nothing: the outcome and transcript (already redacted, db/privacy.py),
     the memory job for a verified call (memory/extract.py), and a stop-contact rule if the caller asked us to
     stop calling. stop_requested comes from code hearing it (compliance/input.py), so the rule doesn't depend
@@ -125,8 +125,9 @@ def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, st
             conn.execute("UPDATE attempt SET status = 'ENDED', outcome = %s, callback_at = %s, ended_at = now(), "
                          "verified = %s, transcript = %s, verify_failures = %s WHERE id = %s",
                          (outcome or "DROPPED", callback_at, verified, Jsonb(transcript), verify_failures, attempt_id))
-        conn.execute("UPDATE attempt SET retrievals = %s, verified_turn = %s WHERE id = %s",
-                     (Jsonb(list(retrievals)), verified_turn if verified else None, attempt_id))
+        conn.execute("UPDATE attempt SET retrievals = %s, verified_turn = %s, turn_waits = %s WHERE id = %s",
+                     (Jsonb(list(retrievals)), verified_turn if verified else None, Jsonb(list(turn_waits)),
+                      attempt_id))
         for e in escalations:  # a person's work queue; the journey pauses the case (journey/activities.py)
             if "id" not in e:  # not already written during the call (Backend.escalate)
                 open_escalation(conn, attempt_id, e["reason"], e["summary"], e.get("card"))

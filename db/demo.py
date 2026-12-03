@@ -96,12 +96,13 @@ def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, ver
                         stop_requested="stop_contact" in backend.signals, call_times=backend.call_times,
                         verify_failures=backend.verify_attempts - int(backend.verified),
                         retrievals=backend.retrievals, verified_turn=backend.verified_at,
-                        escalations=backend.escalations)
+                        escalations=backend.escalations, turn_waits=backend.turn_waits)
 
     def save_escalation(entry):
         with pool().connection() as conn:
             return open_escalation(conn, attempt, entry["reason"], entry["summary"], entry.get("card"))
 
+    backend.attempt_id = attempt
     backend.save = save
     backend.save_escalation = save_escalation
     logger.info(f"call saved as attempt {attempt} on case {case}")
