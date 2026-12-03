@@ -51,6 +51,8 @@ Measured on simulated borrowers (43 scenarios, 3 runs each, 10 held out), automa
 | Calls per bot process before it stalls | ~20 (a Python process is capped near one core) |
 | Failures on purpose: dead TTS, slow or out-of-credit LLM, Postgres or Temporal down, worker killed | Each ends safely and is recorded; one call per case after recovery |
 
+Phase-by-phase, including what broke: [results summary](docs/results/SUMMARY.md).
+
 **Not yet met:** 0.8 s replies. The rest of the wait is the model (~0.9 s), speech synthesis (~0.7 s) and round trips from India to US servers; the next step is running the bot in the same region as its speech provider, measured on a server, not a laptop.
 
 ## Run locally
