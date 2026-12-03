@@ -24,32 +24,39 @@ NOT_ANSWERED = ("NO_ANSWER", "BUSY", "UNREACHABLE", "INVALID_NUMBER", "VOICEMAIL
 FAILED = ("SYSTEM_FAILURE", "DROPPED")
 
 
-def turns(conn, since):
+RELEASE = "(%(release)s::text IS NULL OR versions->>'release' = %(release)s)"  # all calls, or one release's
+
+
+def turns(conn, since, release=None):
     good, total = conn.execute(
-        "SELECT count(*) FILTER (WHERE w::float <= %s), count(*) FROM attempt, jsonb_array_elements_text(turn_waits) w "
-        "WHERE ended_at >= %s AND turn_waits IS NOT NULL", (WAIT_SECS, since)).fetchone()
+        "SELECT count(*) FILTER (WHERE w::float <= %(wait)s), count(*) FROM attempt, jsonb_array_elements_text(turn_waits) w "
+        f"WHERE ended_at >= %(since)s AND turn_waits IS NOT NULL AND {RELEASE}",
+        {"wait": WAIT_SECS, "since": since, "release": release}).fetchone()
     return good, total
 
 
-def calls(conn, since):
+def calls(conn, since, release=None):
     """(calls that worked, answered calls). Answered: someone picked up (not voicemail, busy or no answer)."""
     good, total = conn.execute(
-        "SELECT count(*) FILTER (WHERE outcome IS NOT NULL AND outcome <> ALL(%s) AND NOT EXISTS ("
-        "    SELECT 1 FROM jsonb_array_elements_text(coalesce(turn_waits, '[]')) w WHERE w::float > %s)), count(*) "
-        "FROM attempt WHERE ended_at >= %s AND status = 'ENDED' AND (outcome IS NULL OR outcome <> ALL(%s))",
-        (list(FAILED), SILENCE_SECS, since, list(NOT_ANSWERED))).fetchone()
+        "SELECT count(*) FILTER (WHERE outcome IS NOT NULL AND outcome <> ALL(%(failed)s) AND NOT EXISTS ("
+        "    SELECT 1 FROM jsonb_array_elements_text(coalesce(turn_waits, '[]')) w WHERE w::float > %(silence)s)), "
+        "count(*) FROM attempt WHERE ended_at >= %(since)s AND status = 'ENDED' "
+        f"AND (outcome IS NULL OR outcome <> ALL(%(not_answered)s)) AND {RELEASE}",
+        {"failed": list(FAILED), "silence": SILENCE_SECS, "since": since, "not_answered": list(NOT_ANSWERED),
+         "release": release}).fetchone()
     return good, total
 
 
-def findings(conn, since):
+def findings(conn, since, release=None):
     """(confirmed high-severity audits, awaiting review, audited calls)."""
     return conn.execute(
-        "SELECT count(*) FILTER (WHERE high AND e.resolution = 'confirmed'), "
-        "       count(*) FILTER (WHERE high AND e.id IS NOT NULL AND e.handled_at IS NULL), count(*) "
+        "SELECT count(*) FILTER (WHERE a.high AND e.resolution = 'confirmed'), "
+        "       count(*) FILTER (WHERE a.high AND e.id IS NOT NULL AND e.handled_at IS NULL), count(*) "
         "FROM (SELECT ca.attempt_id, ca.created_at, EXISTS (SELECT 1 FROM jsonb_array_elements(ca.findings) f "
-        "      WHERE f->>'severity' = 'high') AS high FROM call_audit ca) a "
+        "      WHERE f->>'severity' = 'high') AS high FROM call_audit ca JOIN attempt t ON t.id = ca.attempt_id "
+        "      WHERE (%(release)s::text IS NULL OR t.versions->>'release' = %(release)s)) a "
         "LEFT JOIN escalation e ON e.attempt_id = a.attempt_id AND e.reason = 'compliance_review' "
-        "WHERE a.created_at >= %s", (since,)).fetchone()
+        "WHERE a.created_at >= %(since)s", {"since": since, "release": release}).fetchone()
 
 
 def escalations(conn, since, now):

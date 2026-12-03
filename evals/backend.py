@@ -215,6 +215,9 @@ class Backend:
     save_escalation: object = None  # save_escalation(entry) -> escalation id, written at once (db/demo.py)
     call_sid: str | None = None   # the phone call (Twilio), needed to transfer it; None on browser calls and evals
     attempt_id: int | None = None  # the attempt row this call writes to (db/demo.py); the key to its trace
+    case_id: int | None = None     # its case: picks the release (ops/release.py), the same for every call
+    agent: object = None           # the release handling this call; None: the process default
+    save_versions: object = None   # save_versions(dict): writes what handled the call to the attempt
     turn_waits: list = field(default_factory=list)  # seconds the borrower waited per turn (voice/bot.py)
     transfer_id: int | None = None  # the escalation being transferred to a person
     closing: str | None = None   # words code speaks after end_call, whatever the model did

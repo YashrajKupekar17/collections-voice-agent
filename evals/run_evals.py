@@ -100,9 +100,17 @@ def main():
     parser.add_argument("--only", default="", help="comma-separated scenario ids")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--agent", default="naive", choices=sorted(AGENTS))
+    parser.add_argument("--release", choices=["stable", "canary"], help="a release from ops/releases.yaml")
     args = parser.parse_args()
 
     agent = AGENTS[args.agent]
+    if args.release:
+        from ops.release import load
+
+        stable, canary, _ = load()
+        agent = {"stable": stable, "canary": canary}[args.release]
+        if agent is None:
+            raise SystemExit("no canary configured in ops/releases.yaml")
     load_dotenv()
     client = OpenAI(max_retries=5, timeout=60)
     data = yaml.safe_load((ROOT / "scenarios.yaml").read_text())
@@ -122,9 +130,10 @@ def main():
 
     out_dir = ROOT / "results"
     out_dir.mkdir(exist_ok=True)
-    out = out_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{agent.VERSION}-k{args.k}.json"
+    out = out_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{getattr(agent, 'id', None) or agent.VERSION}-k{args.k}.json"
     meta = {"agent": agent.VERSION, "agent_model": agent.MODEL, "simulator_model": simulator.MODEL,
-            "judge_model": judge_mod.MODEL, "k": args.k}
+            "judge_model": judge_mod.MODEL, "k": args.k, "release": getattr(agent, "id", None),
+            "release_manifest": getattr(agent, "manifest", None)}
     out.write_text(json.dumps({"meta": meta, "runs": runs}, indent=1, ensure_ascii=False, default=str))
     print(f"saved {out.relative_to(ROOT.parent)}")
 

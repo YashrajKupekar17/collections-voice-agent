@@ -82,8 +82,12 @@ def guard_reply(said, backend, messages, transcript, client=None):
     return " ".join(spoken)
 
 
-def run_scenario(client, scenario, defaults, agent=naive):
-    account = build_account(defaults, scenario)
+def run_scenario(client, scenario, defaults, agent=naive, replies=None, account=None, review=True):
+    """One call. replies: the borrower's recorded turns, said in order instead of the simulated borrower's
+    (shadow replay, ops/shadow.py); when they run out the borrower hangs up. account: the recorded call's
+    account. review=False skips the per-sentence model check (cheaper replays)."""
+    account = account or build_account(defaults, scenario)
+    replies = iter(replies) if replies is not None else None
     backend = Backend(account, enforce=agent.ENFORCE, today=TODAY_DATE)
     backend.memory = scenario.get("memory", [])  # facts from an earlier call (memory.facts.load_facts)
     direction = scenario.get("direction", "outbound")
@@ -98,7 +102,7 @@ def run_scenario(client, scenario, defaults, agent=naive):
         else:
             said = agent_step(client, agent, agent_msgs, backend, transcript)
             if said and agent.ENFORCE:
-                said = guard_reply(said, backend, agent_msgs, transcript, client)
+                said = guard_reply(said, backend, agent_msgs, transcript, client if review else None)
         if backend.speak_first:  # the US debt notice, said by code before the model's words
             said = f"{backend.speak_first} {said}".strip()
             backend.speak_first = None
@@ -114,9 +118,13 @@ def run_scenario(client, scenario, defaults, agent=naive):
         if backend.ended:
             break
 
-        reply = simulator.respond(client, sim_msgs)
+        reply = simulator.respond(client, sim_msgs) if replies is None else next(replies, simulator.HANGUP)
         hung_up = simulator.HANGUP in reply
         reply = reply.replace(simulator.HANGUP, "").strip()
+        if hung_up and not reply:  # a replay that ran out of recorded turns
+            agent_msgs.append({"role": "user", "content": "[The caller hung up. If they already confirmed a promise, record it; then call end_call with the outcome.]"})
+            agent_step(client, agent, agent_msgs, backend, transcript)
+            break
         transcript.append({"speaker": "borrower", "text": reply})
         sim_msgs.append({"role": "assistant", "content": reply})
         agent_msgs.append({"role": "user", "content": reply})

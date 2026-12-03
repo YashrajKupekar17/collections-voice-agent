@@ -433,10 +433,11 @@ def prewarm():
 def build_call(backend):
     """The processors between the transport's input and output, in pipeline order, plus the context.
     Shared by the live bot and the automated calls (voice/autocall.py)."""
+    agent = backend.agent or AGENT  # the release this call got (ops/release.py: stable or canary)
     stt, tts = speech_services(STACK, TURN_MODE)
     llm = OpenAILLMService(api_key=os.environ["OPENAI_API_KEY"],
-                           settings=OpenAILLMService.Settings(model=AGENT.MODEL,
-                                                              extra=getattr(AGENT, "MODEL_OPTIONS", {})),
+                           settings=OpenAILLMService.Settings(model=agent.MODEL,
+                                                              extra=getattr(agent, "MODEL_OPTIONS", {})),
                            retry_on_timeout=False)
     # One try of LLM_TIMEOUT_SECS, no hidden retries: the OpenAI client otherwise waits up to 600 s, and its own
     # retry stacked on Pipecat's left a borrower 13 s in silence when the model was slow (P13 chaos test).
@@ -525,31 +526,31 @@ def build_call(backend):
             await params.llm.push_frame(TTSSpeakFrame(backend.closing))
         await params.llm.push_frame(EndWorkerFrame())  # ends after the queued speech plays
 
-    for tool in AGENT.TOOLS:
+    for tool in agent.TOOLS:
         llm.register_function(tool["function"]["name"], run_tool)
-    if AGENT.ENFORCE:
+    if agent.ENFORCE:
         prewarm()  # a no-op after the first call: the process loads the model at start (see __main__)
 
     context = LLMContext(
-        messages=[{"role": "system", "content": AGENT.system_prompt(backend.account, TODAY)
-                   + ("" if AGENT.ENFORCE else VOICE_RULES)}],  # the guarded agent's goodbye is spoken by code
-        tools=tool_schemas(AGENT.TOOLS),
+        messages=[{"role": "system", "content": agent.system_prompt(backend.account, TODAY)
+                   + ("" if agent.ENFORCE else VOICE_RULES)}],  # the guarded agent's goodbye is spoken by code
+        tools=tool_schemas(agent.TOOLS),
     )
-    hold = AGENT.ENFORCE and IDENTITY_HOLD_SECS > 0
+    hold = agent.ENFORCE and IDENTITY_HOLD_SECS > 0
     strategies, strategy_params = turn_strategies(TURN_MODE, backend.collecting_identity if hold else None)
     aggregators = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(), user_turn_strategies=strategies,
         user_turn_strategies_params=strategy_params))
     # The model check on each reply sentence, overlapped with its synthesis; the gate plays only what passed.
-    gate = ReviewGate(on_release=backend.said) if AGENT.ENFORCE else None
-    reviewer = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"]) if AGENT.ENFORCE else None
+    gate = ReviewGate(on_release=backend.said) if agent.ENFORCE else None
+    reviewer = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"]) if agent.ENFORCE else None
     parts = {
         "stt": stt,
-        "input_guard": [InputGuard(backend, context, AsyncOpenAI(timeout=2, max_retries=0))] if AGENT.ENFORCE else [],
+        "input_guard": [InputGuard(backend, context, AsyncOpenAI(timeout=2, max_retries=0))] if agent.ENFORCE else [],
         "user": aggregators.user(),
         "llm": llm,
         "filler": slot,
-        "reply_guard": [ReplyGuard(backend, context, gate, reviewer)] if AGENT.ENFORCE else [],
+        "reply_guard": [ReplyGuard(backend, context, gate, reviewer)] if agent.ENFORCE else [],
         "tts": tts,
         "review_gate": [gate] if gate else [],
         "assistant": aggregators.assistant(),
@@ -564,8 +565,10 @@ def versions(backend):
     from compliance.rules import RULES_VERSION
     from policy.search import corpus_version
 
-    prompt = AGENT.system_prompt(backend.account, TODAY)
-    return {"agent": AGENT.VERSION, "model": AGENT.MODEL, "rules": RULES_VERSION, "corpus": corpus_version(),
+    agent = backend.agent or AGENT
+    prompt = agent.system_prompt(backend.account, TODAY)
+    return {"release": getattr(agent, "id", None), "release_name": getattr(agent, "name", None),
+            "agent": agent.VERSION, "model": agent.MODEL, "rules": RULES_VERSION, "corpus": corpus_version(),
             "prompt": hashlib.sha256(prompt.encode()).hexdigest()[:12], "stack": STACK, "turns": TURN_MODE}
 
 
@@ -576,7 +579,8 @@ def voicemail_detector(backend):
     from pipecat.extensions.voicemail.voicemail_detector import VoicemailDetector
 
     classifier = LLMClassifier(llm=OpenAILLMService(api_key=os.environ["OPENAI_API_KEY"],
-                                                    settings=OpenAILLMService.Settings(model=AGENT.MODEL)))
+                                                    settings=OpenAILLMService.Settings(
+                                                        model=(backend.agent or AGENT).MODEL)))
     detector = VoicemailDetector(classifier=classifier)
     backend.screening = True
 
@@ -634,17 +638,23 @@ async def run_bot(runner_args: RunnerArguments):
     try:
         close_call = await asyncio.to_thread(
             open_call, backend, attempt_id=call_data["body"].get("attempt_id") if call_data else None,
-            call_sid=call_data.get("call_id") if call_data else None, versions=versions(backend))
+            call_sid=call_data.get("call_id") if call_data else None)
         backend.call_sid = call_data.get("call_id") if call_data else None  # needed to transfer the call
     except UnknownCall as e:
         logger.warning(f"session {session}: {e}; hanging up without speaking")
         return
+    from ops.release import choose, current
+
+    stable, canary, percent = current()  # re-read when releases.yaml changes: a rollback applies to this call
+    backend.agent = choose(backend.case_id, stable, canary, percent)
+    if backend.save_versions:
+        await asyncio.to_thread(backend.save_versions, versions(backend))
     # In a thread: each call loads its own VAD and Smart Turn models, which froze every other call in the process
     # for up to 2.7 s when done on the event loop (P13 load test).
     p, _ = await asyncio.to_thread(build_call, backend)
     voicemail = voicemail_detector(backend) if call_data and AGENT.ENFORCE else None  # placed calls only
-    logger.info(f"session {session}: agent={AGENT.VERSION}, stack={STACK}, turn_mode={TURN_MODE}, "
-                f"llm={AGENT.MODEL}")
+    logger.info(f"session {session}: release={backend.agent.name} {backend.agent.id}, agent={backend.agent.VERSION}, "
+                f"stack={STACK}, turn_mode={TURN_MODE}, llm={backend.agent.MODEL}")
 
     latency = UserBotLatencyObserver()
 

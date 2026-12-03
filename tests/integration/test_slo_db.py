@@ -42,3 +42,16 @@ def test_the_report_counts_slow_turns_failed_calls_and_late_escalations(conn):
 def test_error_budget():
     assert abs(budget_left(bad=5, total=1000, target=0.99) - 0.5) < 1e-9  # half the 10 allowed failures used
     assert budget_left(bad=0, total=0, target=0.99) is None
+
+
+def test_the_report_can_be_split_by_release(conn):
+    b, _, case = make_case(conn)
+    for outcome, release in [("PTP", "aaa"), ("SYSTEM_FAILURE", "bbb"), ("PTP", "bbb")]:
+        attempt = call(conn, outcome, [2.0], (b, case))
+        conn.execute("UPDATE attempt SET versions = %s WHERE id = %s", (Jsonb({"release": release}), attempt))
+    conn.commit()
+    from ops.slo import calls
+
+    since = NOW - timedelta(days=1)
+    assert calls(conn, since, "aaa") == (1, 1) and calls(conn, since, "bbb") == (1, 2)
+    assert calls(conn, since) == (2, 3)

@@ -79,6 +79,12 @@ async def one_call(i, audio, start_after):
     backend = Backend(demo_account(), enforce=AGENT.ENFORCE, today=TODAY_DATE)
     close_call = await asyncio.to_thread(open_call, backend)
     backend.prior_failures = 0
+    from ops.release import choose, current
+    from voice.bot import versions
+
+    backend.agent = choose(backend.case_id, *current())  # the release, as the bot picks it
+    if backend.save_versions:
+        await asyncio.to_thread(backend.save_versions, versions(backend))
     # In a thread: each call loads its own VAD and Smart Turn models, which froze every other call in the process
     # for up to 2.7 s when done on the event loop (P13 load test).
     p, _ = await asyncio.to_thread(build_call, backend)
@@ -113,7 +119,7 @@ async def one_call(i, audio, start_after):
         await asyncio.gather(feeder, driver, return_exceptions=True)
         if close_call:
             await asyncio.to_thread(close_call)
-    return {"call": i, "outcome": backend.outcome, "waits": backend.turn_waits, "error": error,
+    return {"call": i, "release": backend.agent.name, "outcome": backend.outcome, "waits": backend.turn_waits, "error": error,
             "promises": len(backend.promises), "review_failures": backend.review_failures,
             "last_events": call.events[-3:], "replies": call.replies}
 

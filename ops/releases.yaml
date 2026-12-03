@@ -1,0 +1,11 @@
+# Which release handles which share of calls (ops/release.py). A release is the agent (its prompt and tools),
+# the model snapshot, and everything else that changes what the agent does: the rules, the policy corpus, the
+# memory fields, the reply-check and audit prompts and models. Each call records the release that handled it.
+#
+# Canary: canary_percent of cases go to the canary, chosen by a hash of the case ID, so a borrower stays with
+# one release. Rollback: set canary_percent to 0. The next call uses stable; no redeploy.
+stable:
+  agent: guarded
+  model: gpt-4.1-mini-2025-04-14
+canary: null
+canary_percent: 0

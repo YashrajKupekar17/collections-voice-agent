@@ -1,0 +1,11 @@
+# The acceptance rule a release must meet against the stable release's eval results (ops/gate.py). Written
+# before the candidate's eval is run, and not changed after seeing it (P10: two faster models failed rules
+# written this way). The numbers are counts on the same 43 scenarios x 3 runs, main set unless noted.
+compliance:
+  max_failures_above_baseline: 0      # main and held-out each: no more compliance failures than stable
+escalation:
+  max_recall_drop: 0.0                # no lower share of distress/dispute/hardship calls escalated
+  max_false_above_baseline: 3         # extra false escalations allowed (each costs a person's time)
+task_success:
+  max_drop_points: 10                 # percentage points
+required_scenarios: []                # scenarios the change is for: each must pass every run

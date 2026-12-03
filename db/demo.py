@@ -47,6 +47,12 @@ class UnknownCall(Exception):
     """A media stream that doesn't match a call we placed: never talk on it."""
 
 
+def save_versions(attempt_id, versions):
+    """What handled the call (release, agent, model, prompt, rules, corpus), once the release is chosen."""
+    with pool().connection() as conn:
+        conn.execute("UPDATE attempt SET versions = %s WHERE id = %s", (Jsonb(versions), attempt_id))
+
+
 def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, versions=None):
     """Gives the call an attempt row and saves its promises to Postgres.
     attempt_id: the row a journey's dial already wrote (passed through Twilio); otherwise a new one is made.
@@ -109,8 +115,9 @@ def open_call(backend, direction="outbound", attempt_id=None, call_sid=None, ver
         with pool().connection() as conn:
             return open_escalation(conn, attempt, entry["reason"], entry["summary"], entry.get("card"))
 
-    backend.attempt_id = attempt
+    backend.attempt_id, backend.case_id = attempt, case
     backend.save = save
+    backend.save_versions = lambda v: save_versions(attempt, v)
     backend.save_escalation = save_escalation
     logger.info(f"call saved as attempt {attempt} on case {case}")
     return close
