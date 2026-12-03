@@ -24,6 +24,7 @@ import json
 import os
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -35,6 +36,7 @@ from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnal
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    DataFrame,
     EndWorkerFrame,
     FunctionCallResultProperties,
     LLMFullResponseStartFrame,
@@ -98,6 +100,7 @@ FILLERS = {"verify_identity": "Thank you. One moment while I check.",
            "recorded": "Thank you, that's noted."}  # only after create_promise has actually recorded it
 FILLER = "One moment."
 USE_FILLERS = os.environ.get("FILLER", "on") != "off"  # off: the before/after latency comparison
+TRANSFER_FAILED = "I'm sorry, I couldn't connect you just now. Our team will call you back. Goodbye."
 
 
 def demo_account():
@@ -259,6 +262,46 @@ class FillerSlot(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+@dataclass
+class TransferNow(DataFrame):
+    """Pushed after the handoff line. The output transport passes data frames on in order with the audio, so this
+    reaches Transfer only once the line has been heard."""
+    escalation_id: int = 0
+    team: str = ""
+
+
+class Transfer(FrameProcessor):
+    """After the output transport: hands the phone call to a person (voice/handoff.py) when TransferNow arrives.
+    Updating the call's TwiML ends the media stream, which ends this pipeline."""
+
+    def __init__(self, call_sid):
+        super().__init__()
+        self._call_sid = call_sid
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TransferNow) and self._call_sid:
+            from twilio.rest import Client
+
+            from voice.handoff import team_number, transfer_twiml
+
+            def move():
+                twiml = transfer_twiml(os.environ["HANDOFF_BASE_URL"], frame.escalation_id, team_number(frame.team),
+                                       os.environ["TWILIO_PHONE_NUMBER"])
+                Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"]).calls(
+                    self._call_sid).update(twiml=twiml)
+
+            try:
+                await asyncio.to_thread(move)
+                logger.info(f"call {self._call_sid} handed to a person (escalation {frame.escalation_id})")
+            except Exception as e:  # the borrower already heard the handoff line: end politely, the case is queued
+                logger.error(f"transfer failed ({e}); the team will call back")
+                await self.push_frame(TTSSpeakFrame(TRANSFER_FAILED), FrameDirection.UPSTREAM)
+                await self.push_frame(EndWorkerFrame(), FrameDirection.UPSTREAM)
+            return
+        await self.push_frame(frame, direction)
+
+
 def filler(names, result):
     if isinstance(result, dict) and result.get("status") == "recorded":
         return FILLERS["recorded"]
@@ -297,11 +340,30 @@ def build_call(backend):
     async def run_tool(params):
         nonlocal hung_up
         # A tool can write to Postgres (create_promise): off the event loop, so other calls keep talking.
+        if backend.transfer_id:  # already handing the call to a person: nothing else runs (e.g. end_call after escalate)
+            await params.result_callback({"status": "transferring"}, properties=FunctionCallResultProperties(run_llm=False))
+            return
         result = await asyncio.to_thread(backend.call, params.function_name, dict(params.arguments))
         batch["left"] -= 1
         args = "(verification answers)" if params.function_name == "verify_identity" else dict(params.arguments)
         logger.info(f"tool {params.function_name}{args} -> {result}")  # never log the DOB or PIN
         no_llm = FunctionCallResultProperties(run_llm=False)
+        if params.function_name == "escalate" and backend.escalations and backend.escalations[-1].get("id"):
+            from datetime import datetime, timezone
+
+            from compliance.escalation import route
+            from voice.handoff import handoff_line, should_transfer
+
+            escalation = backend.escalations[-1]
+            if should_transfer(escalation["reason"], datetime.now(timezone.utc), backend.call_sid):
+                line = handoff_line(escalation["reason"], backend.account.get("jurisdiction", "IN"))
+                backend.transferring(escalation["id"], line)
+                hung_up = True
+                await params.result_callback(result, properties=no_llm)
+                await params.llm.push_frame(TTSSpeakFrame(line))
+                await params.llm.push_frame(TransferNow(escalation_id=escalation["id"],
+                                                        team=route(escalation["reason"])[1]))
+                return
         if backend.speak_first:  # the US debt notice: queued before the model's reply, so it is said first
             await params.llm.push_frame(TTSSpeakFrame(backend.speak_first))
             backend.speak_first = None
@@ -315,7 +377,10 @@ def build_call(backend):
         if not backend.ended:
             # The last result of the batch starts the model's reply: fill the wait unless code already spoke.
             # Never pushed before the result: Pipecat holds the model's next run while the bot is speaking.
-            if USE_FILLERS and batch["left"] <= 0 and not batch["spoke"] and not backend.screening:
+            # No filler after an escalation or once distress is heard: "One moment." to someone who just said they
+            # don't want to live is the wrong first words. The model's reply (or code's care line) comes next.
+            caring = "escalate" in batch["names"] or "distress" in backend.signals
+            if USE_FILLERS and batch["left"] <= 0 and not batch["spoke"] and not backend.screening and not caring:
                 slot.text = filler(batch["names"], result)
             await params.result_callback(result)
             return
@@ -427,6 +492,7 @@ async def bot(runner_args: RunnerArguments):
         close_call = await asyncio.to_thread(
             open_call, backend, attempt_id=call_data["body"].get("attempt_id") if call_data else None,
             call_sid=call_data.get("call_id") if call_data else None, versions=versions(backend))
+        backend.call_sid = call_data.get("call_id") if call_data else None  # needed to transfer the call
     except UnknownCall as e:
         logger.warning(f"session {session}: {e}; hanging up without speaking")
         return
@@ -462,6 +528,7 @@ async def bot(runner_args: RunnerArguments):
         *([voicemail.gate()] if voicemail else []),
         *p["review_gate"],
         transport.output(),
+        Transfer(backend.call_sid),
         p["assistant"],
     ])
     task = PipelineTask(

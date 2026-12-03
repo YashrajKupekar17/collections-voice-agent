@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from loguru import logger
@@ -94,8 +94,20 @@ def finish_attempt(conn, attempt_id, outcome, callback_at=None, only_if_open=Fal
                      (outcome or "DROPPED", callback_at, attempt_id))
 
 
+def open_escalation(conn, attempt_id, reason, summary, card=None, transferred=False, now=None):
+    """Adds an escalation to its team's queue with its route and deadline (compliance/escalation.py). Returns its id."""
+    from compliance.escalation import due_at, route
+
+    kind, team, days = route(reason)
+    return conn.execute(
+        "INSERT INTO escalation (case_id, attempt_id, reason, summary, route, team, due_at, card, transferred) "
+        "SELECT case_id, id, %s, %s, %s, %s, %s, %s, %s FROM attempt WHERE id = %s RETURNING id",
+        (reason, summary, kind, team, due_at(now or datetime.now(timezone.utc), days),
+         Jsonb(card) if card else None, transferred, attempt_id)).fetchone()[0]
+
+
 def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, stop_requested=False, call_times=(),
-                verify_failures=0, retrievals=(), verified_turn=None):
+                verify_failures=0, retrievals=(), verified_turn=None, escalations=()):
     """The voice bot's end of call, all or nothing: the outcome and transcript (already redacted, db/privacy.py),
     the memory job for a verified call (memory/extract.py), and a stop-contact rule if the caller asked us to
     stop calling. stop_requested comes from code hearing it (compliance/input.py), so the rule doesn't depend
@@ -115,6 +127,9 @@ def finish_call(conn, attempt_id, outcome, callback_at, verified, transcript, st
                          (outcome or "DROPPED", callback_at, verified, Jsonb(transcript), verify_failures, attempt_id))
         conn.execute("UPDATE attempt SET retrievals = %s, verified_turn = %s WHERE id = %s",
                      (Jsonb(list(retrievals)), verified_turn if verified else None, attempt_id))
+        for e in escalations:  # a person's work queue; the journey pauses the case (journey/activities.py)
+            if "id" not in e:  # not already written during the call (Backend.escalate)
+                open_escalation(conn, attempt_id, e["reason"], e["summary"], e.get("card"))
         if transcript:  # every call is audited after it ends (compliance/audit.py), not a sample
             conn.execute("INSERT INTO outbox (idempotency_key, kind, payload) VALUES (%s, 'audit_call', %s) "
                          "ON CONFLICT (idempotency_key) DO NOTHING",

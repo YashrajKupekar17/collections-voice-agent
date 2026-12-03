@@ -18,6 +18,11 @@ from db.migrate import connect
 from db.store import finish_attempt, move_case
 
 POSTING_GRACE = timedelta(days=1)  # a payment made on the promised day can post the next day (client setting)
+# An escalation on the call stops the journey as this outcome (journey/workflow.py STOP: the case goes to
+# ESCALATED). "Not my loan" is a dispute of the debt; reasons without an outcome of their own use COMPLAINT,
+# the generic "a person must handle this" stop.
+ESCALATION_OUTCOME = {"distress": "DISTRESS", "dispute": "DISPUTE", "fraud": "DISPUTE", "hardship": "HARDSHIP",
+                      "human_requested": "HUMAN_REQUESTED"}
 
 # Gate results that never clear by waiting: stop the journey.
 FINAL = {"stop_contact", "voice_not_allowed", "case_not_dialable", "bad_number", "no_consent"}
@@ -192,6 +197,11 @@ def call_result(conn, attempt_id):
     if promise and outcome != "PTP":
         # The promise row is the fact. The line can drop after it was saved and before the bot wrote PTP.
         outcome = "PTP"
+    escalated = conn.execute("SELECT reason FROM escalation WHERE attempt_id = %s ORDER BY id LIMIT 1",
+                             (attempt_id,)).fetchone()
+    if escalated:
+        # A person goes first, whatever outcome the model chose: "dispute" then PTP must not keep dialling.
+        outcome = ESCALATION_OUTCOME.get(escalated[0], "COMPLAINT")
     return {"attempt_id": attempt_id, "outcome": outcome,
             "callback_at": callback_at.isoformat() if callback_at else None,
             "promise_id": promise[0] if promise else None,

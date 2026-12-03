@@ -149,8 +149,12 @@ def audit_call(auditor):
         conn.execute("INSERT INTO call_audit (attempt_id, model, findings, dropped) VALUES (%s, %s, %s, %s) "
                      "ON CONFLICT (attempt_id) DO NOTHING", (attempt_id, MODEL, Jsonb(kept), len(dropped)))
         if kept:  # every finding needs a person: to review it, or to contact the borrower and put it right
+            from db.store import TRANSITIONS, move_case, open_escalation
+
             summary = "; ".join(f"{f['rule']} ({f['action']}): \"{f['quote']}\"" for f in kept)
-            conn.execute("INSERT INTO escalation (case_id, attempt_id, reason, summary) "
-                         "VALUES (%s, %s, 'compliance_review', %s)", (case_id, attempt_id, summary))
+            open_escalation(conn, attempt_id, "compliance_review", summary)
+            state = conn.execute("SELECT state FROM collection_case WHERE id = %s", (case_id,)).fetchone()[0]
+            if "ESCALATED" in TRANSITIONS[state]:  # no more automated calls until a person has looked
+                move_case(conn, case_id, "ESCALATED", "compliance_review")
 
     return handle

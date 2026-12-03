@@ -60,3 +60,13 @@ def test_the_app_cannot_change_an_audit(conn):
             conn.execute("UPDATE call_audit SET findings = '[]' WHERE attempt_id = %s", (attempt,))
     finally:
         conn.execute("RESET ROLE")
+
+
+def test_an_audit_finding_pauses_the_case(conn):
+    _, attempt = ended_call(conn, transcript=TRANSCRIPT)
+    run_audit(conn, [{"rule": "threat", "quote": "Things could get very difficult for you", "why": "menace"}])
+    state = conn.execute("SELECT c.state FROM collection_case c JOIN attempt a ON a.case_id = c.id "
+                         "WHERE a.id = %s", (attempt,)).fetchone()[0]
+    route, team, due = conn.execute("SELECT route, team, due_at FROM escalation WHERE attempt_id = %s",
+                                    (attempt,)).fetchone()
+    assert state == "ESCALATED" and (route, team) == ("cold", "compliance") and due is not None

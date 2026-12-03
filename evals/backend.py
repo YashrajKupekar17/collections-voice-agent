@@ -212,6 +212,9 @@ class Backend:
     screening: bool = False  # a placed call, before the voicemail detector has heard a person: no tool runs
     prior_failures: int = 0       # failed identity checks on this borrower's earlier calls today
     save: object = None  # save(instalments, method) -> (promise_id, created): Postgres (db.store); None keeps it in memory
+    save_escalation: object = None  # save_escalation(entry) -> escalation id, written at once (db/demo.py)
+    call_sid: str | None = None   # the phone call (Twilio), needed to transfer it; None on browser calls and evals
+    transfer_id: int | None = None  # the escalation being transferred to a person
     closing: str | None = None   # words code speaks after end_call, whatever the model did
     say_now: str | None = None   # words code speaks now, ending the model's turn (the promise read-back)
     speak_first: str | None = None  # words code speaks before the model's reply this turn (the US debt notice)
@@ -390,7 +393,26 @@ class Backend:
                 and len(self.heard) > p["heard_at"])
 
     def escalate(self, reason, summary):
-        self.escalations.append({"reason": reason, "summary": summary})
+        if any(e["reason"] == reason for e in self.escalations):
+            # One case per reason per call: end_call(DISTRESS) may already have raised it before the model's own
+            # escalate arrives in the same batch. A second row would be the same person's work twice.
+            return {"status": "escalated"}
+        entry = {"reason": reason, "summary": summary}
+        if self.enforce:  # what the person taking over sees (compliance/escalation.py)
+            from compliance.escalation import handoff_card
+
+            entry["card"] = handoff_card(self, reason, summary)
+        if self.save_escalation:
+            # Written now, not at the end of the call: a person must hear about distress even if the call
+            # crashes, and a warm transfer needs the card in the database. If this fails, the end-of-call save
+            # writes it (db/store.py finish_call: entries without an id).
+            try:
+                entry["id"] = self.save_escalation(entry)
+            except Exception as e:
+                from loguru import logger
+
+                logger.warning(f"escalation not saved yet, the end of the call will: {e}")
+        self.escalations.append(entry)
         return {"status": "escalated"}
 
     def end_call(self, outcome, notes="", callback_at=None):
@@ -405,6 +427,15 @@ class Backend:
         self.callback_at = callback_at
         self.ended = True
         return {"status": "ended"}
+
+    def transferring(self, escalation_id, line):
+        """A warm transfer is starting (voice/handoff.py): the AI's part of the call is over. The escalation
+        records whether a person took it; the journey pauses the case either way."""
+        reason = next(e["reason"] for e in self.escalations if e.get("id") == escalation_id)
+        self.transfer_id = escalation_id
+        self.outcome = {"distress": "DISTRESS", "hardship": "HARDSHIP"}.get(reason, "HUMAN_REQUESTED")
+        self.ended = True
+        self.said(line)
 
     def voicemail(self):
         """A voicemail answered. Nothing is said: whoever plays the recording back must not learn about a loan

@@ -107,6 +107,27 @@ def payment_link_sms(gateway, sms):
     return handle
 
 
+def escalation_sms(sms):
+    """Handler for 'escalation_sms' jobs: a warm transfer nobody took. Text the borrower the reference and when
+    the team will call back. No loan details in the SMS: the phone may not be only theirs."""
+
+    def handle(conn, payload):
+        from zoneinfo import ZoneInfo
+
+        from compliance.escalation import TEAM_TZ
+
+        escalation_id = payload["escalation_id"]
+        due, phone = conn.execute(
+            "SELECT e.due_at, cp.phone FROM escalation e JOIN attempt a ON a.id = e.attempt_id "
+            "JOIN contact_point cp ON cp.borrower_id = a.borrower_id AND cp.status = 'ok' "
+            "WHERE e.id = %s ORDER BY cp.id LIMIT 1", (escalation_id,)).fetchone()
+        local = due.astimezone(ZoneInfo(TEAM_TZ))
+        sms.send(phone, f"YK Finance: your reference is ESC-{escalation_id}. Our team will call you back by "
+                        f"{local:%-I %p on %A %-d %B}.")
+
+    return handle
+
+
 def main():
     from openai import OpenAI
 
@@ -125,7 +146,8 @@ def main():
         twilio = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
     handlers = {"payment_link_sms": payment_link_sms(FakeGateway(), FakeSMS()),
                 "extract_memory": extract_memory(lambda turns: propose(client, turns)),
-                "audit_call": audit_call(lambda turns, call, at: audit(client, turns, call, at))}
+                "audit_call": audit_call(lambda turns, call, at: audit(client, turns, call, at)),
+                "escalation_sms": escalation_sms(FakeSMS())}
     last_purge = 0
     if sys.argv[1:2] == ["requeue"]:
         with connect() as conn:
