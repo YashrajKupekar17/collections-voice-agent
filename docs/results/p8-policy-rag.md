@@ -27,7 +27,7 @@ Two question sets: the main set (64 turns) was visible while writing the "Asked 
 - No reranker: the best gives what bge-base gives at 9x the latency.
 - No speculative retrieval on partial transcripts: at 17 ms p95 there is nothing to hide. Research that does it ([Streaming RAG](https://arxiv.org/abs/2510.02044), [VoiceAgentRAG](https://arxiv.org/abs/2603.02206)) is solving 50-300 ms network vector searches.
 - Threshold 0.55: 15/22 held-out policy questions get clauses; 1/4 ordinary turns ("yes, that's right") wrongly does. A miss makes the agent say the team will follow up, never a false statement.
-- Small sets: ±10 points of noise per number.
+- Small sets: the 22-question held-out set gives wide intervals (recall@5 18/22, 95% CI 61-93%), not the ±10 points first written here. A second held-out set of 74 questions and 110 ordinary voice turns (written 2026-12-01, never tuned on) gives recall@5 67/74 (91%, CI 82-95%). On it the 0.55 gate keeps 78% of questions and lets 21% of ordinary turns pull in clauses; gating on "meaning >= 0.65 or keyword score >= 3" keeps 82% at the same noise, but loses ground on the other two sets, all within the intervals, so the gate stays. Whole corpus in the prompt instead of retrieval: 12/21 policy-scenario runs passed vs 16/21 with retrieval, so retrieval stays (it also keeps the amount check tight).
 
 ## End to end (simulated borrowers, guarded agent, 3 runs each)
 

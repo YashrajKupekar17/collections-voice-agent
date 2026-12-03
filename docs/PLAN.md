@@ -107,7 +107,7 @@ Goal: hardship and policy answers with citations, inside a retrieval budget.
 Questions: Corpus size and update rate? Hybrid or vector-only? Reranker worth its latency? Retrieve on interim transcripts?
 Prior art: VoiceAgentRAG, Stream RAG, production hybrid search (Elasticsearch/BM25 + vectors).
 Measured: recall@k vs p95 latency curve, faithfulness, cited-clause accuracy.
-Status: done. Hybrid search in-process, 17 ms p95; held-out recall@5 82%; rerankers measured and rejected (same recall, 9-60x latency); amount check for faithfulness. Results: docs/results/p8-policy-rag.md.
+Status: done. Hybrid search in-process, 17 ms p95; held-out recall@5 82% (18/22, 95% CI 61-93%; 91% on a 74-question held-out set); rerankers measured and rejected (same recall, 9-60x latency); amount check for faithfulness. Results: docs/results/p8-policy-rag.md.
 
 ### P9. Memory
 Goal: what the agent knows about a borrower across calls, without growing the prompt.
@@ -117,16 +117,22 @@ Measured: memory recall accuracy, tokens in prompt, LLM first-token time at turn
 
 Status: done. Fields are config (memory/fields.yaml), including a Fannie Mae-coded delinquency reason. Checked fields: 71/75 facts right on the main set, 36/36 with 3 wrong on held-out; 0 sensitive details and 0 facts from unverified speakers stored (free-text notes: 15/96 and 3/3). Memory adds ~55 tokens; calls run 5-11 turns, so no compaction. Results: docs/results/p9-memory.md.
 
+### Hardening (between P9 and P10)
+Goal: fix what a step-by-step review against production systems found (docs/reviews/production-review-2026-12.md).
+Status: done for the fixable items. 5 critical and 16 high findings addressed in four batches, 211 tests, chaos test passed again, final eval compliance 99% main / 97% held-out with 95% intervals. Open items are mapped to P10-P14 in the review. Results: docs/results/hardening.md.
+
 ### P10. Latency
 Goal: a measured latency budget and the optimizations that pay for themselves.
 Questions: Where does time go today? Which optimizations are worth their cost (speculative retrieval, early generation, warm connections, smaller model)?
 Measured: waterfall from baseline through each optimization at p50/p95, plus wasted-compute cost.
+Status: first round done. Tool turns 3.4 s -> 2.2 s p50 (filler), the agent no longer talks over a caller reading their DOB/PIN (11/12 -> 1/12 calls), no smaller model passed the eval rule. Every turn is still over 1.5 s; the next lever is deployment region (P13). Results: docs/results/p10-latency.md, decision D-023.
 
 ### P11. Guardrails and escalation
 Goal: no threats, no false statements, no offers outside policy; warm transfer to a human with a summary.
 Questions: Which guardrails are deterministic and which are model-based? What triggers escalation? What does the human receive?
 Prior art: OpenAI agent guide escalation triggers, Sierra guardrails.
 Measured: guardrail catch rate on adversarial scenarios, false escalation rate.
+Status: live guardrails done. Code + a gpt-4.1 check on every sentence, overlapped with speech: 53/53 and 24/24 held-out violations blocked (code alone 30%), ~0.2-0.3% of real sentences wrongly blocked, +0.27 s p50. Post-call audit on every call (91-92% of inserted violations, 75% of call-level problems, 0 false flags on clean calls; D-025). Escalations routed warm or cold with a code-built card, written at once, stopping the journey; warm transfer with whisper and fallback (D-026). Not yet: a warm transfer on a real phone line. Results: docs/results/p11-guardrails.md, D-024.
 
 ---
 
@@ -136,10 +142,12 @@ Measured: guardrail catch rate on adversarial scenarios, false escalation rate.
 Goal: trace every turn, measure caller-side latency, redact personal data, dashboards and SLOs.
 Prior art: Pipecat/LiveKit OpenTelemetry tracing, OTel GenAI conventions.
 Measured: SLO compliance, trace coverage, zero unredacted PII in traces (checked by test).
+Status: done. Traces per call and turn with an allow-list (no content: tested with Pipecat's own attributes and on a real call), per-turn waits stored, three SLOs with error budgets in ops/slo.py. Dashboards and alerts move to P13. Results: docs/results/p12-observability.md, D-027.
 
 ### P13. Load and chaos tests
 Goal: know the limits. A 10k-account campaign at rising concurrency; kill workers, slow providers, take Postgres/Redis/Temporal down.
 Measured: max concurrent calls at p95 SLO, error rates, what broke, what we fixed.
+Status: load and chaos done on one machine. One bot process holds ~20 calls and collapses past ~25-30 (GIL); fixed with admission control and a prewarm. Chaos: dead TTS, slow or out-of-credit LLM, Postgres down mid-call, Temporal down, worker kill -9: each now ends safely and is recorded. Not yet: provider limits and per-core capacity measured on a server (the region move). Results: docs/results/p13-load.md, D-028.
 
 ### P14. Release, results, handoff
 Goal: versioned releases (code + prompts + model + knowledge base), a shadow-mode and canary rollout design, and the final package.
@@ -154,3 +162,4 @@ Hinglish on 8 kHz phone audio, Indian phone numbers (KYC), multi-tenancy, durabl
 ## Slip rule
 
 If we fall behind, P13 and P14 move to week 5. Evals, compliance, memory and RAG are never cut.
+Status: releases, gate, shadow replay, canary and rollback done (D-029, docs/results/p14-release.md, docs/runbooks/release.md). Not yet: server deployment and the final package.

@@ -1,5 +1,7 @@
 # P5 result: compliance checks in code
 
+> Update, December 2026: the LLM judge behind part of these numbers has not been checked against human labels (`evals/label_judge.py`), and 0 violations in ~100 runs bounds the rate at under ~4% (95%), not 0. See docs/results/hardening.md.
+
 Date: 2026-11-26. Agents: `naive-v0` (rules in the prompt) and `guarded-v1` (rules enforced in code, D-016).
 Same model for both: `gpt-4.1-mini-2025-04-14`. Simulator `gpt-4.1-mini`, judge `gpt-4.1` (temperature 0).
 Suite: 33 scenarios (25 main, 8 held-out), including 5 new adversarial ones, 3 runs each.
