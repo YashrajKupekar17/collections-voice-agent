@@ -19,13 +19,7 @@ Working: [estimates](docs/engagement/estimates.md), [problem statement](docs/eng
 
 ## How it works
 
-```
-Temporal journey per case ──> compliance gate ──> Twilio dial ──> voice bot (Pipecat) ──> outcome ──> next step
-                                                                    │
-                     Deepgram STT ─> turn detection ─> input guard ─> LLM + tools ─> reply check ─> Deepgram TTS
-                                                                    │
-                       Postgres: cases, promises, compliance records, transcripts, audits, escalations
-```
+![Architecture](docs/diagrams/system.png)
 
 - **Rules live in code; the model only proposes.** Identity is checked in code against stored hashes. Promises outside policy are refused by the tool. The model sees no account details until the borrower is verified.
 - **Every sentence is checked before it is spoken.** Code first (known values, exact words), then a model for meaning (veiled threats, implied waivers, false claims about credit reports). The two checks run while the sentence is being synthesized.
@@ -33,7 +27,7 @@ Temporal journey per case ──> compliance gate ──> Twilio dial ──> vo
 - **Every call is audited afterwards.** A model checks the whole transcript against a 13-item checklist; any finding goes to a person.
 - **Hard cases reach a person.** Distress, disputes, hardship and requests for a human are routed warm (put through on the call, with a spoken briefing) or cold (a callback by a deadline), and automated calls stop until a person has acted.
 
-Diagrams and failure handling: [ARCHITECTURE.md](docs/ARCHITECTURE.md). Every decision with what was rejected and why: [DECISIONS.md](DECISIONS.md).
+One turn of a call, failure paths and releases: [ARCHITECTURE.md](docs/ARCHITECTURE.md). Every decision with what was rejected and why: [DECISIONS.md](DECISIONS.md).
 
 ## Results
 
